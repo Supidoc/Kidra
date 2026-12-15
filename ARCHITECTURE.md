@@ -328,7 +328,7 @@ backend/
       cli/                 kicad-cli lookup and SVG renderer
     library/               library sync into the database, sync route, 3D model route
     gitrepo/               clone/pull of the library repository (git CLI)
-    parts/                 part hooks and the KiCad value formatter
+    parts/                 part hooks (server-owned version, see version.go) and the KiCad value formatter
     notify/                message center: Raise/Resolve/ResolveMissing, read routes, cleanup cron
   ui/                      UI embed (-tags embedui); ui/dist is the frontend build
   pb_migrations/           JS migrations

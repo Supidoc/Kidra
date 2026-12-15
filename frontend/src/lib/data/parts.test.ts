@@ -190,10 +190,10 @@ describe('planPartSave', () => {
 				distributorParts: [],
 				tags: [],
 				attachments: ['ds1'],
-				datasheet: 'ds1',
-				version: 2
+				datasheet: 'ds1'
 			}
 		});
+		expect(operations[2]).not.toHaveProperty('body.version');
 	});
 
 	it('does not resend existing rows that did not change', () => {
