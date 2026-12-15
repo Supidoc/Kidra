@@ -1,5 +1,6 @@
-// Package gitrepo owns the clone of the KiCad library repository. All git access goes
-// through the git command-line tool (see Git).
+// Package gitrepo owns the KiCad library repository: a mirror clone (server mode) or the
+// member's own repository used in place (standalone mode). All git access goes through the
+// git command-line tool (see Git).
 package gitrepo
 
 import (
@@ -10,7 +11,8 @@ import (
 	"sync"
 )
 
-// Manager owns the clone of the KiCad library repository.
+// Manager owns the KiCad library repository. This comment describes server mode; for
+// standalone mode see NewStandalone.
 //
 // Kidra only reads the library, so the clone is a mirror of one remote branch:
 // Pull() fetches that branch and hard-resets the worktree to it. This also follows
@@ -25,13 +27,15 @@ import (
 // retries the clone. mu is a RWMutex: Pull/clone take the write lock, readers
 // (parsers, renderer, 3D model route) take short read locks.
 type Manager struct {
-	mu       sync.RWMutex
-	git      *Git
-	gitErr   error // why git can't be used; reported by every Pull
-	ready    bool
-	repoURL  string
-	repoPath string
-	branch   string
+	mu          sync.RWMutex
+	git         *Git
+	gitErr      error // why git can't be used; reported by every Pull
+	ready       bool
+	mode        Mode
+	repoURL     string
+	repoPath    string
+	branch      string
+	fingerprint string // standalone: working tree fingerprint at the last Pull
 }
 
 // New creates a manager without touching the network. branch may be
@@ -43,7 +47,12 @@ func New(gitRepoURL string, gitRepoPath string, branch string) (*Manager, error)
 		return nil, fmt.Errorf("resolve repository path: %w", err)
 	}
 	git, gitErr := LookupGit()
-	return &Manager{git: git, gitErr: gitErr, repoURL: gitRepoURL, repoPath: absPath, branch: branch}, nil
+	return &Manager{git: git, gitErr: gitErr, mode: ModeServer, repoURL: gitRepoURL, repoPath: absPath, branch: branch}, nil
+}
+
+// Mode returns the deployment mode the manager runs in.
+func (manager *Manager) Mode() Mode {
+	return manager.mode
 }
 
 // RepoPath returns the absolute on-disk path of the worktree.
@@ -77,16 +86,7 @@ var lfsConfig = [][2]string{
 // isRepoRoot reports whether repoPath is the top level of a git worktree. A directory
 // inside another repository (e.g. a data dir inside a source checkout) is not.
 func (manager *Manager) isRepoRoot(ctx context.Context) bool {
-	if _, err := os.Stat(filepath.Join(manager.repoPath, ".git")); err != nil {
-		return false
-	}
-	top, err := manager.git.run(ctx, manager.repoPath, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return false
-	}
-	want, err1 := filepath.EvalSymlinks(manager.repoPath)
-	got, err2 := filepath.EvalSymlinks(top)
-	return err1 == nil && err2 == nil && want == got
+	return manager.repoRootError(ctx) == nil
 }
 
 // ensureLocked opens the repository or clones it. It returns true when a clone
@@ -182,6 +182,8 @@ func (manager *Manager) targetBranchLocked(ctx context.Context) (string, error) 
 // the worktree to it. It returns true when the worktree changed (fresh clone, new
 // commits, force-push or a different branch). Even when the fetch fails (offline),
 // an existing clone stays usable: check Ready().
+//
+// In standalone mode it fetches nothing; see pullStandaloneLocked.
 func (manager *Manager) Pull() (bool, error) {
 	if manager.gitErr != nil {
 		return false, manager.gitErr
@@ -189,6 +191,9 @@ func (manager *Manager) Pull() (bool, error) {
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
 	ctx := context.Background()
+	if manager.mode == ModeStandalone {
+		return manager.pullStandaloneLocked(ctx)
+	}
 
 	cloned, err := manager.ensureLocked(ctx)
 	if err != nil {
