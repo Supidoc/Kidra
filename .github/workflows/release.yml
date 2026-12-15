@@ -387,8 +387,8 @@ jobs:
           test -f ui/dist/index.html
           ext=""; [[ "$GOOS" == windows ]] && ext=".exe"
           go build -tags embedui -trimpath \
-            -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
-            -o "../out/kidra${ext}" .
+            -ldflags "-s -w -X kidra/internal/config.Version=${VERSION} -X kidra/internal/config.Commit=${COMMIT}" \
+            -o "../out/kidra${ext}" ./cmd/kidra
 
       - name: Package
         id: pkg

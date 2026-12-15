@@ -223,7 +223,7 @@ README, "PocketBase settings").
 
 ### Add a master-data page
 
-1. Create the collection in the dashboard of the dev backend (`go run . serve`, so
+1. Create the collection in the dashboard of the dev backend (`go run ./cmd/kidra serve`, so
    Automigrate writes a migration into `backend/pb_migrations/`; commit it), then run
    `pnpm types`.
 2. Copy `src/routes/app/master-data/categories/+page.svelte` to
@@ -264,7 +264,7 @@ For a relation column, use `type: 'combobox'` with `options` and a `labelAccesso
    there. Only a relation to records created in the same save (like `ratings`) needs new
    operations, plus tests in `parts.test.ts`.
 6. Optionally show it as a column in `parts/+page.svelte`, and expose it to KiCad in the
-   backend (`backend/api_v1.go`).
+   backend (`backend/internal/kicadapi`).
 
 ## Conventions
 
@@ -283,11 +283,37 @@ For a relation column, use `type: 'combobox'` with `options` and a `labelAccesso
 
 ## Backend and deployment
 
+### Backend packages
+
+```
+backend/
+  cmd/kidra/main.go        entry point: health command, env file, start
+  internal/
+    app/                   PocketBase bootstrap; the only place that wires hooks,
+                           routes, migrations and background jobs
+    config/                env file, EnvOr, build version
+    web/                   SPA serving, download proxy, /api/kidra/info, health command
+    kicadapi/              KiCad HTTP library API v1 (/kicad-api/v1)
+    kicad/
+      sexpr/               generic s-expression helpers (head, args, hash)
+      symlib/              symbol library parser (.kicad_sym)
+      fplib/               footprint library parser (.pretty)
+      cli/                 kicad-cli lookup and SVG renderer
+    library/               library sync into the database, sync route, 3D model route
+    gitrepo/               clone/pull of the library repository
+    parts/                 part hooks and the KiCad value formatter
+  ui/                      UI embed (-tags embedui); ui/dist is the frontend build
+  pb_migrations/           JS migrations
+```
+
+`internal/kicad/*`, `gitrepo` and `config` don't import PocketBase, so they can be used and
+tested without an instance. Packages export `Register…` functions; only `app` calls them.
+
 ### Serving the SPA
 
-The backend binary serves the SPA under `/` (`backend/static.go`). The source is, in this
-order: `KIDRA_PUBLIC_DIR`, the copy embedded at build time with `-tags embedui`
-(`ui_embed.go`; without the tag `ui_noembed.go` embeds nothing), or `./ui/dist` when it
+The backend binary serves the SPA under `/` (`backend/internal/web/static.go`). The
+source is, in this order: `KIDRA_PUBLIC_DIR`, the copy embedded at build time with `-tags embedui`
+(`backend/ui/embed.go`; without the tag `ui/noembed.go` embeds nothing), or `./ui/dist` when it
 exists. With none of them only the API is served. The catch-all `GET /{path...}` route:
 
 - answers unmatched `/api/*` and `/kicad-api/*` requests with a JSON 404, never with the app,
@@ -301,7 +327,7 @@ exists. With none of them only the API is served. The catch-all `GET /{path...}`
 ### Migrations and settings
 
 The schema lives in JS migrations in `backend/pb_migrations/`, run by PocketBase's jsvm
-plugin on every `serve` (`backend/migrations.go`). jsvm is used only for migrations:
+plugin on every `serve` (`backend/internal/app/migrations.go`). jsvm is used only for migrations:
 `pb_hooks` are never loaded, all app logic is Go. The directory is `KIDRA_MIGRATIONS_DIR`,
 else `<exe dir>/pb_migrations`, else `./pb_migrations`. Automigrate (a migration file per
 dashboard schema change) is on only when the executable runs from the temp dir, i.e. under
@@ -314,12 +340,12 @@ app name/URL, trusted proxy, backups, superuser from `KIDRA_ADMIN_*`) once.
 
 ### Configuration and runtime info
 
-`main.go` loads a dotenv file (`KIDRA_ENV_FILE`, else `<data dir>/kidra.env`,
-`backend/envfile.go`) before anything else and never overrides variables already set. It is
+`cmd/kidra/main.go` loads a dotenv file (`KIDRA_ENV_FILE`, else `<data dir>/kidra.env`,
+`backend/internal/config/envfile.go`) before anything else and never overrides variables already set. It is
 meant for native installs; containers get their environment from compose `env_file`.
 
-`backend/version.go` adds the public `GET /api/kidra/info` (`version` and `commit`, set by
-`-ldflags -X main.version=… -X main.commit=…`, plus whether kicad-cli is available and its
+`backend/internal/web/info.go` adds the public `GET /api/kidra/info` (`version` and `commit`, set by
+`-ldflags -X kidra/internal/config.Version=… -X kidra/internal/config.Commit=…`, plus whether kicad-cli is available and its
 version) and the `kidra health` command, which exits 0 when `GET /api/health` answers 200.
 It runs without opening the data dir, so the distroless image can use it as `HEALTHCHECK`.
 

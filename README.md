@@ -50,7 +50,7 @@ compose.build.yaml   override that builds the image from this checkout
 
    ```sh
    cd backend
-   go run . serve
+   go run ./cmd/kidra serve
    ```
 
    Data goes to `backend/pb_data/` (git-ignored). On the first start the migrations in
@@ -139,7 +139,8 @@ Building a binary by hand:
 ```sh
 cd frontend && pnpm build && cd ../backend
 CGO_ENABLED=0 go build -tags embedui -trimpath \
-  -ldflags "-X main.version=v1.2.3 -X main.commit=$(git rev-parse HEAD)" -o kidra .
+  -ldflags "-X kidra/internal/config.Version=v1.2.3 -X kidra/internal/config.Commit=$(git rev-parse HEAD)" \
+  -o kidra ./cmd/kidra
 ```
 
 On top of PocketBase, `kidra` has `kidra health [--url …] [--timeout …]` (exit code 0/1 for
