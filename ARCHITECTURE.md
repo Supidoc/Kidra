@@ -55,6 +55,7 @@ src/
     app/application/parts/         parts table and the part dialog (part-dialog/);
                                    `?part=<id>` opens that part's dialog
     app/application/checks/        integrity checks of the parts (lib/data/checks.ts)
+    app/notifications/             message center: filters, mark read / read all
   lib/
     navigation.ts                  sidebar entries and page titles
     notify.ts                      toast helpers (error / warning / success)
@@ -72,6 +73,8 @@ src/
                                    download (/api/footprint-model, with the auth header)
       footprint-model.svelte.ts    FootprintModelState: lazy, cancellable 3D model loading with
                                    object-URL cleanup (part dialog, footprints page)
+      notifications.ts             unread count, filter, sort, labels (pure, unit-tested)
+      notifications.svelte.ts      shared notices state with realtime subscription, mark read
       checks.ts                    checkParts(): pure integrity checks (missing/unavailable
                                    symbol or footprint, pin/pad count mismatch)
       part-checks.svelte.ts        createPartChecks(): loads what checks.ts needs, reactive issues
@@ -193,6 +196,22 @@ both known (> 0) and differ (legitimate for thermal/mounting pads and NC pins).
 when a load failed, so a missing list cannot turn into false errors. The checks page lists the
 issues with a link to `/app/application/parts?part=<id>`, which opens the part dialog.
 
+### Message center
+
+The server reports what a member should know while nobody has Kidra open (`internal/notify`,
+collection `notifications`). A notice is identified by `key` (and `user`; empty means everyone),
+so a check that runs every 5 minutes updates one notice (`count`, `lastSeen`) instead of adding
+new ones. Producers call `notify.Raise`, and `Resolve` / `ResolveMissing(prefix, raised)` when the
+problem is gone; a resolved notice that comes back is reopened and unread again, as is one whose
+severity rises. They log notify errors and never fail because of them. Today's producers are the
+library sync (`library/notices.go`: `sync:parse:`, `sync:duplicate:`, `sync:pull`, `sync:render:`,
+`sync:changes:`), the parts that lost their symbol or footprint (`parts:unavailable:`) and the
+missing kicad-cli (`system:kicad-cli`). A daily cron deletes notices resolved or (info) last seen
+more than 30 days ago. Members only read the collection (rule: own or global notices); read state is
+per user in `readBy`, set through `POST /api/kidra/notifications/{id}/read` and `/read-all`. The
+frontend (`lib/data/notifications.svelte.ts`) subscribes to the collection in realtime; the sidebar
+bell shows the unread active count and `/app/notifications` lists and filters the notices.
+
 ### Saving a part
 
 A part references ratings, distributor parts, tags and attachments that are edited in the
@@ -310,6 +329,7 @@ backend/
     library/               library sync into the database, sync route, 3D model route
     gitrepo/               clone/pull of the library repository
     parts/                 part hooks and the KiCad value formatter
+    notify/                message center: Raise/Resolve/ResolveMissing, read routes, cleanup cron
   ui/                      UI embed (-tags embedui); ui/dist is the frontend build
   pb_migrations/           JS migrations
 ```

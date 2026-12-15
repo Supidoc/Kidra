@@ -29,9 +29,12 @@ export const navigation: NavigationItem[] = [
 	}
 ];
 
+/** Pages that have a title but no menu entry (the sidebar links to them separately). */
+const unlistedPages: NavigationItem[] = [{ title: 'Notifications', url: '/app/notifications' }];
+
 export function findNavigationTitle(
 	pathname: string,
-	items: NavigationItem[] = navigation
+	items: NavigationItem[] = [...navigation, ...unlistedPages]
 ): string | undefined {
 	for (const item of items) {
 		if (item.url === pathname) return item.title;

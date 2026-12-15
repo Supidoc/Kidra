@@ -4,13 +4,16 @@ package library
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"kidra/internal/gitrepo"
 	"kidra/internal/kicad/cli"
+	"kidra/internal/notify"
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
@@ -61,8 +64,9 @@ type Sync struct {
 	git      *gitrepo.Manager
 	renderer cli.Renderer
 
-	syncing atomic.Bool
-	parsed  atomic.Bool // the last parse succeeded
+	syncing      atomic.Bool
+	pullFailures int         // consecutive failed pulls; only touched by Run, which never overlaps
+	parsed       atomic.Bool // the last parse succeeded
 
 	renderMu  sync.Mutex
 	rendering bool
@@ -86,6 +90,19 @@ func (s *Sync) Run(force bool) bool {
 	changed, err := s.git.Pull()
 	if err != nil {
 		logger.Warn("library repository pull failed", "error", err)
+		s.pullFailures++
+		if s.pullFailures >= pullFailuresBeforeNotice {
+			raise(s.app, notify.Notice{
+				Key:      keyPull,
+				Severity: notify.SeverityError,
+				Source:   notify.SourceLibrary,
+				Title:    "Library repository cannot be pulled",
+				Body:     fmt.Sprintf("The last %d pulls failed: %v", s.pullFailures, err),
+			})
+		}
+	} else {
+		s.pullFailures = 0
+		resolve(s.app, keyPull)
 	}
 	if !s.git.Ready() {
 		return true // not cloned yet (offline?); the cron retries
@@ -98,16 +115,37 @@ func (s *Sync) Run(force bool) bool {
 	}
 
 	renderAvailable := s.renderer.Available()
-	ok := true
-	symbolJobs, err := parseSymbolLibraries(s.git, s.app, renderAvailable)
+	if renderAvailable {
+		resolve(s.app, keyKicadCli)
+	} else {
+		raise(s.app, notify.Notice{
+			Key:      keyKicadCli,
+			Severity: notify.SeverityWarning,
+			Source:   notify.SourceSystem,
+			Title:    "kicad-cli not found: no previews",
+			Body:     "Symbol and footprint previews are not rendered. Set KIDRA_KICAD_CLI or add kicad-cli to the PATH and restart Kidra.",
+		})
+	}
+
+	ok, readable := true, true
+	report := &parseReport{}
+	symbolJobs, err := parseSymbolLibraries(s.git, s.app, renderAvailable, report)
 	if err != nil {
-		ok = false
+		ok, readable = false, false
 		logger.Error("parsing symbol libraries failed", "error", err)
 	}
-	footprintJobs, err := parseFootprintLibraries(s.git, s.app, renderAvailable)
+	footprintJobs, err := parseFootprintLibraries(s.git, s.app, renderAvailable, report)
 	if err != nil {
-		ok = false
+		ok, readable = false, false
 		logger.Error("parsing footprint libraries failed", "error", err)
+	}
+	// A library that doesn't parse is skipped, but the next run tries again.
+	if len(report.failures) > 0 {
+		ok = false
+	}
+	// Resolving by prefix needs a complete view of both kinds; a failed run lacks one.
+	if readable {
+		reportParse(s.app, report, time.Now())
 	}
 	s.parsed.Store(ok)
 	logger.Info("library repository parsed", "symbolsToRender", len(symbolJobs), "footprintsToRender", len(footprintJobs))
@@ -150,15 +188,33 @@ func (s *Sync) renderLoop() {
 
 		rendered, failed := 0, 0
 		for _, job := range jobs {
+			key := renderKey(job)
 			if err := s.render(job); err != nil {
 				failed++
 				s.app.Logger().Warn("rendering preview failed", "collection", string(job.kind), "name", job.name, "error", err)
+				raise(s.app, notify.Notice{
+					Key:      key,
+					Severity: notify.SeverityWarning,
+					Source:   notify.SourceLibrary,
+					Title:    "Preview not rendered: " + job.name,
+					Body:     fmt.Sprintf("kicad-cli could not render %s in %s: %v", job.name, job.input, err),
+				})
 			} else {
 				rendered++
+				resolve(s.app, key)
 			}
 		}
 		s.app.Logger().Info("preview rendering finished", "rendered", rendered, "failed", failed)
 	}
+}
+
+// renderKey is the notice key of one element's failed preview.
+func renderKey(job renderJob) string {
+	kind := "symbol"
+	if job.kind == renderKindFootprint {
+		kind = "footprint"
+	}
+	return keyRender + kind + ":" + job.recordId
 }
 
 var unsafeFileChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -182,7 +238,7 @@ func (s *Sync) render(job renderJob) error {
 
 	record, err := s.app.FindRecordById(string(job.kind), job.recordId)
 	if err != nil {
-		return err // deleted meanwhile
+		return nil // deleted meanwhile
 	}
 	file, err := filesystem.NewFileFromBytes(svg, unsafeFileChars.ReplaceAllString(job.name, "_")+".svg")
 	if err != nil {

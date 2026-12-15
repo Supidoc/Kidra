@@ -19,6 +19,7 @@ export const Collections = {
 	FootprintLibraries: "footprintLibraries",
 	Footprints: "footprints",
 	Manufacturers: "manufacturers",
+	Notifications: "notifications",
 	Parts: "parts",
 	Ratings: "ratings",
 	SymbolLibraries: "symbolLibraries",
@@ -197,6 +198,37 @@ export type ManufacturersRecord = {
 	updated: IsoAutoDateString
 }
 
+export const NotificationsSeverityOptions = {
+	"info": "info",
+	"warning": "warning",
+	"error": "error",
+} as const
+export type NotificationsSeverityOptions = typeof NotificationsSeverityOptions[keyof typeof NotificationsSeverityOptions]
+
+export const NotificationsSourceOptions = {
+	"library": "library",
+	"parts": "parts",
+	"system": "system",
+	"project": "project",
+	"agent": "agent",
+} as const
+export type NotificationsSourceOptions = typeof NotificationsSourceOptions[keyof typeof NotificationsSourceOptions]
+export type NotificationsRecord = {
+	body?: string
+	count?: number
+	firstSeen?: IsoDateString
+	id: string
+	key: string
+	lastSeen?: IsoDateString
+	link?: string
+	readBy?: RecordIdString[]
+	resolved?: IsoDateString
+	severity: NotificationsSeverityOptions
+	source: NotificationsSourceOptions
+	title?: string
+	user?: RecordIdString
+}
+
 export const PartsStatusOptions = {
 	"Active": "Active",
 	"Not for New Design": "Not for New Design",
@@ -326,6 +358,7 @@ export type DistributorsResponse<Texpand = unknown> = Required<DistributorsRecor
 export type FootprintLibrariesResponse<Texpand = unknown> = Required<FootprintLibrariesRecord> & BaseSystemFields<Texpand>
 export type FootprintsResponse<Texpand = unknown> = Required<FootprintsRecord> & BaseSystemFields<Texpand>
 export type ManufacturersResponse<Texpand = unknown> = Required<ManufacturersRecord> & BaseSystemFields<Texpand>
+export type NotificationsResponse<Texpand = unknown> = Required<NotificationsRecord> & BaseSystemFields<Texpand>
 export type PartsResponse<Texpand = unknown> = Required<PartsRecord> & BaseSystemFields<Texpand>
 export type RatingsResponse<Texpand = unknown> = Required<RatingsRecord> & BaseSystemFields<Texpand>
 export type SymbolLibrariesResponse<Texpand = unknown> = Required<SymbolLibrariesRecord> & BaseSystemFields<Texpand>
@@ -352,6 +385,7 @@ export type CollectionRecords = {
 	footprintLibraries: FootprintLibrariesRecord
 	footprints: FootprintsRecord
 	manufacturers: ManufacturersRecord
+	notifications: NotificationsRecord
 	parts: PartsRecord
 	ratings: RatingsRecord
 	symbolLibraries: SymbolLibrariesRecord
@@ -377,6 +411,7 @@ export type CollectionResponses = {
 	footprintLibraries: FootprintLibrariesResponse
 	footprints: FootprintsResponse
 	manufacturers: ManufacturersResponse
+	notifications: NotificationsResponse
 	parts: PartsResponse
 	ratings: RatingsResponse
 	symbolLibraries: SymbolLibrariesResponse

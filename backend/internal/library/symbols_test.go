@@ -1,6 +1,7 @@
 package library
 
 import (
+	"slices"
 	"testing"
 	"testing/fstest"
 )
@@ -26,7 +27,7 @@ func TestReadSymbolLibraries(t *testing.T) {
 		"footprints/Ignored.pretty/X.kicad_mod":   {Data: []byte(`(footprint "X")`)},
 	}
 
-	libraries, duplicates, err := readSymbolLibraries(repo)
+	libraries, issues, err := readSymbolLibraries(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,21 +59,37 @@ func TestReadSymbolLibraries(t *testing.T) {
 			}
 		}
 	}
-	if len(duplicates) != 1 || duplicates[0] != "Device.kicad_symdir" {
-		t.Errorf("duplicates = %v", duplicates)
+	if len(issues.duplicates) != 1 || issues.duplicates[0] != "Device.kicad_symdir" {
+		t.Errorf("duplicates = %v", issues.duplicates)
 	}
 }
 
 func TestReadSymbolLibrariesWithoutSymbolsDir(t *testing.T) {
-	libraries, duplicates, err := readSymbolLibraries(fstest.MapFS{})
-	if err != nil || libraries != nil || duplicates != nil {
-		t.Errorf("got %v, %v, %v", libraries, duplicates, err)
+	libraries, issues, err := readSymbolLibraries(fstest.MapFS{})
+	if err != nil || libraries != nil || len(issues.duplicates) != 0 || len(issues.failures) != 0 {
+		t.Errorf("got %v, %v, %v", libraries, issues, err)
 	}
 }
 
-func TestReadSymbolLibrariesBrokenSymdirFile(t *testing.T) {
-	repo := fstest.MapFS{"symbols/Broken.kicad_symdir/A.kicad_sym": {Data: []byte(`(kicad_symbol_lib (symbol "A"`)}}
-	if _, _, err := readSymbolLibraries(repo); err == nil {
-		t.Error("no error for a broken file")
+func TestReadSymbolLibrariesSkipsBrokenLibrary(t *testing.T) {
+	repo := fstest.MapFS{
+		"symbols/Broken.kicad_symdir/A.kicad_sym": {Data: []byte(`(kicad_symbol_lib (symbol "A"`)},
+		"symbols/Bad.kicad_sym":                   {Data: []byte(`(((`)},
+		"symbols/Good.kicad_sym":                  symbolFile("G"),
+	}
+	libraries, issues, err := readSymbolLibraries(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(libraries) != 1 || libraries[0].Name != "Good" {
+		t.Errorf("libraries = %v, want only Good", libraries)
+	}
+	var paths []string
+	for _, failure := range issues.failures {
+		paths = append(paths, failure.path+"="+failure.name)
+	}
+	want := []string{"symbols/Bad.kicad_sym=Bad", "symbols/Broken.kicad_symdir=Broken"}
+	if !slices.Equal(paths, want) {
+		t.Errorf("failures = %v, want %v", paths, want)
 	}
 }
