@@ -168,6 +168,10 @@ func createAndUpdateSymbolsForLibrary(app core.App, library *symlib.Library, sym
 			record.Set("pinCount", symbol.PinCount)
 			changed = true
 		}
+		if record.GetString("canonicalHash") != symbol.CanonicalHash {
+			record.Set("canonicalHash", symbol.CanonicalHash)
+			changed = true
+		}
 		if applySourceHash(record, symbol.Hash, renderAvailable) {
 			changed = true
 		}

@@ -43,6 +43,9 @@ func TestParseFootprint(t *testing.T) {
 	if changed.Hash == footprint.Hash {
 		t.Error("hash did not change on content change")
 	}
+	if len(footprint.CanonicalHash) != 64 || changed.CanonicalHash == footprint.CanonicalHash {
+		t.Errorf("canonical hash %q missing or unchanged on content change", footprint.CanonicalHash)
+	}
 
 	if _, err := ParseFootprint("x.kicad_mod", []byte(`(kicad_pcb (version 1))`)); err == nil {
 		t.Error("expected an error for a non-footprint file")

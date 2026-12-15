@@ -17,9 +17,10 @@ the built app itself.
 ```
 frontend/            SvelteKit SPA (pnpm); builds into backend/ui/dist
 backend/             Go module `kidra`: PocketBase + Kidra routes, library sync, kicad-cli
+  cmd/kidra/         entry point
+  internal/          packages (see ARCHITECTURE.md, Backend packages)
   pb_migrations/     JS migrations (schema + bootstrap settings), applied on start
-  ui/dist/           SPA build output (git-ignored), embedded with -tags embedui
-  third_party/       vendored s-expr parser (go.mod `replace`)
+  ui/                UI embed; ui/dist/ is the SPA build output (git-ignored), embedded with -tags embedui
 deploy/              operator files: VM scripts, CI deploy script, env files, proxy
                      configs, systemd unit, Windows guide
 .github/workflows/   ci.yml, docker-pr.yml, develop.yml, main.yml, release.yml, deploy-prod.yml,

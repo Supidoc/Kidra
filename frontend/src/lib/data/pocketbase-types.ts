@@ -176,6 +176,7 @@ export type FootprintLibrariesRecord = {
 
 export type FootprintsRecord = {
 	available?: boolean
+	canonicalHash?: string
 	created: IsoAutoDateString
 	description?: string
 	id: string
@@ -247,6 +248,7 @@ export type SymbolLibrariesRecord = {
 
 export type SymbolsRecord = {
 	available?: boolean
+	canonicalHash?: string
 	created: IsoAutoDateString
 	description?: string
 	id: string

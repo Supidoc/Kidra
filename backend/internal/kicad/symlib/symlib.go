@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/xiam/s-expr/ast"
-	"github.com/xiam/s-expr/parser"
-
+	"kidra/internal/kicad/canon"
 	"kidra/internal/kicad/sexpr"
 )
 
@@ -20,19 +18,20 @@ type Library struct {
 
 // Symbol is one top-level symbol of a library.
 type Symbol struct {
-	Name     string
-	Hash     string
-	PinCount int
+	Name          string
+	Hash          string // render hash: changes with anything that changes the preview
+	CanonicalHash string // canon hash (see package canon); "" if the symbol can't be resolved
+	PinCount      int
 }
 
 // Parse parses the content of one .kicad_sym file.
 func Parse(fileName string, fileContent []byte) (*Library, error) {
-	parsed, err := parser.Parse(fileContent)
+	root, err := sexpr.ParseOne(fileContent)
 	if err != nil {
 		return nil, fmt.Errorf("parse symbol library file %q: %w", fileName, err)
 	}
 
-	if len(parsed.List()) == 0 || sexpr.Head(parsed.List()[0]) != "kicad_symbol_lib" {
+	if sexpr.Head(root) != "kicad_symbol_lib" {
 		return nil, fmt.Errorf("invalid symbol library file: %s", fileName)
 	}
 
@@ -41,15 +40,19 @@ func Parse(fileName string, fileContent []byte) (*Library, error) {
 		FileName: fileName,
 		Symbols:  make([]Symbol, 0),
 	}
-	for _, info := range collectSymbolInfos(parsed.List()[0]) {
-		symbolLibrary.Symbols = append(symbolLibrary.Symbols, Symbol{Name: info.name, Hash: info.hash, PinCount: info.pinCount})
+	for _, info := range collectSymbolInfos(root) {
+		symbol := Symbol{Name: info.name, Hash: info.hash, PinCount: info.pinCount}
+		if form, err := canon.LibrarySymbol(root, info.name); err == nil {
+			symbol.CanonicalHash = form.Hash
+		}
+		symbolLibrary.Symbols = append(symbolLibrary.Symbols, symbol)
 	}
 
 	return symbolLibrary, nil
 }
 
 // symbolExtends returns the parent name of a derived symbol ((extends "Parent")), or "".
-func symbolExtends(symbol *ast.Node) string {
+func symbolExtends(symbol *sexpr.Node) string {
 	for _, extends := range sexpr.Children(symbol, "extends") {
 		return sexpr.Arg(extends, 1)
 	}
@@ -58,11 +61,11 @@ func symbolExtends(symbol *ast.Node) string {
 
 // symbolPinNumbers collects the unique pin numbers of a symbol, including the
 // pins defined in its unit sub-symbols ((symbol "X_1_1" ...)).
-func symbolPinNumbers(symbol *ast.Node) map[string]struct{} {
+func symbolPinNumbers(symbol *sexpr.Node) map[string]struct{} {
 	pins := make(map[string]struct{})
-	var walk func(node *ast.Node)
-	walk = func(node *ast.Node) {
-		if node == nil || !node.IsVector() {
+	var walk func(node *sexpr.Node)
+	walk = func(node *sexpr.Node) {
+		if node == nil || !node.IsList {
 			return
 		}
 		if sexpr.Head(node) == "pin" {
@@ -73,7 +76,7 @@ func symbolPinNumbers(symbol *ast.Node) map[string]struct{} {
 			}
 			return
 		}
-		for _, child := range node.List() {
+		for _, child := range node.List {
 			walk(child)
 		}
 	}
@@ -92,8 +95,8 @@ type symbolInfo struct {
 // a parsed library root ((kicad_symbol_lib ...)). Derived symbols ((extends ...))
 // inherit the pins of their parent and mix its hash into their own, so a change to
 // the parent re-renders the child. Unknown parents give 0 pins.
-func collectSymbolInfos(library *ast.Node) []symbolInfo {
-	nodes := make(map[string]*ast.Node)
+func collectSymbolInfos(library *sexpr.Node) []symbolInfo {
+	nodes := make(map[string]*sexpr.Node)
 	var order []string
 	for _, item := range sexpr.Children(library, "symbol") {
 		name := sexpr.Arg(item, 1)

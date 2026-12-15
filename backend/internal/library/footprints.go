@@ -168,6 +168,10 @@ func createAndUpdateFootprintsForLibrary(app core.App, library *fplib.Library, f
 			record.Set("model3d", footprint.Model3D)
 			changed = true
 		}
+		if record.GetString("canonicalHash") != footprint.CanonicalHash {
+			record.Set("canonicalHash", footprint.CanonicalHash)
+			changed = true
+		}
 		if applySourceHash(record, footprint.Hash, renderAvailable) {
 			changed = true
 		}

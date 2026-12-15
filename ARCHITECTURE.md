@@ -165,6 +165,13 @@ footprint 3D models through `/api/footprint-model/{id}`. `lib/data/kicad-preview
 SVG URLs and fetches the model; the model route needs the `Authorization` header, so the model
 is fetched as a blob and shown through an object URL.
 
+Each symbol and footprint record carries two hashes, both set by the library sync.
+`sourceHash` is the render hash (`sexpr.Hash`): it changes with anything that changes the
+preview and decides when to re-render. `canonicalHash` (`internal/kicad/canon`) is equal for two
+elements exactly when they describe the same drawing, pins, pads and 3D-model transforms. Names,
+property texts, UUIDs, number spelling, item order and KiCad format upgrades don't change it. It
+is the basis for detecting changed library elements when projects are shared.
+
 - **Part dialog:** `part-dialog-content.svelte` passes three `extraItems` under the heading
   "KiCad": _Symbol_ and _Footprint_ (SVG) for the symbol/footprint currently chosen in the form,
   and _Footprint 3D_, which is only listed when `/info` reports a model. They follow the form
@@ -295,7 +302,8 @@ backend/
     web/                   SPA serving, download proxy, /api/kidra/info, health command
     kicadapi/              KiCad HTTP library API v1 (/kicad-api/v1)
     kicad/
-      sexpr/               generic s-expression helpers (head, args, hash)
+      sexpr/               KiCad s-expression parser with byte offsets, helpers, render hash
+      canon/               canonical symbol/footprint form for change detection
       symlib/              symbol library parser (.kicad_sym)
       fplib/               footprint library parser (.pretty)
       cli/                 kicad-cli lookup and SVG renderer
