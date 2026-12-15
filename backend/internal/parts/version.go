@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/pocketbase/dbx"
@@ -66,29 +67,33 @@ func markBumped(app core.App, id string) bool {
 }
 
 // storedVersion reads the version a part has in the database (inside app's transaction).
-func storedVersion(app core.App, id string) int {
+func storedVersion(app core.App, id string) (int, error) {
 	var v int
 	err := app.DB().Select("version").From("parts").Where(dbx.HashExp{"id": id}).Row(&v)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0
+		return 0, fmt.Errorf("read version of part %s: %w", id, err)
 	}
-	return v
+	return v, nil
 }
 
 // setVersion sets the version of a part being saved: 1 on create, else the stored version
 // plus one (unchanged if the part was already bumped in this transaction). The client's
 // value is ignored.
-func setVersion(app core.App, record *core.Record) {
+func setVersion(app core.App, record *core.Record) error {
 	if record.IsNew() {
 		markBumped(app, record.Id)
 		record.Set("version", 1)
-		return
+		return nil
 	}
-	v := storedVersion(app, record.Id)
+	v, err := storedVersion(app, record.Id)
+	if err != nil {
+		return err
+	}
 	if !markBumped(app, record.Id) {
 		v++
 	}
 	record.Set("version", v)
+	return nil
 }
 
 // bump increments the version of the part with the given id in a bump save, once per
@@ -168,12 +173,16 @@ func fileReplaced(record *core.Record) bool {
 // wraps every request in one) and a failed bump fails that change.
 func registerVersionHooks(app core.App) {
 	app.OnRecordCreate("parts").BindFunc(func(e *core.RecordEvent) error {
-		setVersion(e.App, e.Record)
+		if err := setVersion(e.App, e.Record); err != nil {
+			return err
+		}
 		return e.Next()
 	})
 	app.OnRecordUpdate("parts").BindFunc(func(e *core.RecordEvent) error {
 		if !IsVersionBump(e.Context) {
-			setVersion(e.App, e.Record)
+			if err := setVersion(e.App, e.Record); err != nil {
+				return err
+			}
 		}
 		return e.Next()
 	})
