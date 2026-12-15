@@ -8,7 +8,7 @@
 #   web / gobuild               intermediate build stages
 #
 # Build args:
-#   VERSION, COMMIT   injected into the binary via -ldflags (main.version / main.commit)
+#   VERSION, COMMIT   injected into the binary via -ldflags (kidra/internal/config.Version / .Commit)
 #   SOURCE_URL        org.opencontainers.image.source label
 #   GO_TAGS           Go build tags (default "embedui": embed backend/ui/dist into the binary)
 #   KICAD_IMAGE       base image of the full target (tag@digest; bumps are manual)
@@ -54,8 +54,8 @@ ARG COMMIT=unknown
 RUN --mount=type=cache,id=kidra-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=kidra-gobuild,target=/root/.cache/go-build \
     go build -tags "${GO_TAGS}" -trimpath \
-      -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
-      -o /out/kidra . \
+      -ldflags "-s -w -X kidra/internal/config.Version=${VERSION} -X kidra/internal/config.Commit=${COMMIT}" \
+      -o /out/kidra ./cmd/kidra \
  && mkdir -p /out/pb_data
 
 # ---------------------------------------------------------------------------
