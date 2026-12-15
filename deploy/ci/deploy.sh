@@ -5,7 +5,7 @@
 #
 # Usage:
 #   deploy/ci/deploy.sh [--dry-run] <env> <image@digest> <commit-sha>
-#     <env>           name of deploy/env/<env>.env (dev, prod)
+#     <env>           name of deploy/env/<env>.env (dev, test, prod)
 #     <image@digest>  ghcr.io/<owner>/kidra@sha256:<64 hex>
 #     <commit-sha>    commit the image was built from; must match /api/kidra/info .commit
 #

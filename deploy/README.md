@@ -1,6 +1,7 @@
 # Kidra deployment (operator guide)
 
-How Kidra runs on Proxmox: two Debian 13 VMs, `kidra-dev` and `kidra-prod`, each
+How Kidra runs on Proxmox: three Debian 13 VMs, `kidra-dev`, `kidra-test` and
+`kidra-prod`, each
 running the Kidra image with Docker Compose from `/srv/kidra`. A self-hosted
 GitHub Actions runner in a small LXC deploys to them. Before every deploy, the
 runner takes a Proxmox snapshot of the VM and rolls the VM back to it if the new
@@ -13,13 +14,13 @@ GitHub Actions (hosted)          Proxmox VE
                                │  ssh deploy@VM (forced command kidra-deploy)
                                │  PVE API token (snapshot / rollback / start)
                                ▼
-                           kidra-dev VM   kidra-prod VM   ◄── your reverse proxy (LAN/VPN)
-                           /srv/kidra     /srv/kidra
+                kidra-dev VM   kidra-test VM   kidra-prod VM   ◄── your reverse proxy (LAN/VPN)
+                /srv/kidra     /srv/kidra      /srv/kidra
 ```
 
 | Path | What it is |
 |---|---|
-| `env/dev.env`, `env/prod.env` | Non-secret settings, shipped to `/srv/kidra/kidra.env` on each deploy |
+| `env/dev.env`, `env/test.env`, `env/prod.env` | Non-secret settings, shipped to `/srv/kidra/kidra.env` on each deploy |
 | `vm/setup.sh` | One-time VM provisioning (Docker, deploy user, `/srv/kidra`, forced-command key) |
 | `vm/kidra-deploy` | Forced-command script on the VM (`prepare`, `stop`, `up`, `start`, `status`, `logs`) |
 | `ci/deploy.sh` | Runs on the runner: snapshot, deploy, health check, rollback, snapshot pruning |
@@ -41,7 +42,7 @@ Layout on each VM:
 
 ## 1. Proxmox: create the VMs
 
-Create both VMs from a Debian 13 cloud image. Put the disks on storage that
+Create the three VMs from a Debian 13 cloud image. Put the disks on storage that
 supports snapshots: LVM-thin, ZFS, Ceph RBD, or qcow2 on a directory/NFS
 storage. Plain LVM and raw files on a directory cannot be snapshotted.
 
@@ -60,10 +61,12 @@ qm template 9013
 ```
 
 Then clone it per environment (2 vCPU, 3 GB RAM, 32 GB disk). The example uses
-VMIDs 201 (dev) and 202 (prod):
+VMIDs 201 (dev), 202 (prod) and 203 (test). `/root/admin.pub` is your own SSH
+public key (e.g. `scp ~/.ssh/id_ed25519.pub root@pve:/root/admin.pub`); cloud-init
+puts it into `~debian/.ssh/authorized_keys` so you can log in and run `setup.sh`:
 
 ```sh
-for spec in "201 kidra-dev" "202 kidra-prod"; do
+for spec in "201 kidra-dev" "202 kidra-prod" "203 kidra-test"; do
   set -- $spec
   qm clone 9013 "$1" --name "$2" --full
   qm set "$1" --cores 2 --memory 3072 --agent enabled=1 --onboot 1 \
@@ -73,16 +76,16 @@ for spec in "201 kidra-dev" "202 kidra-prod"; do
 done
 ```
 
-Make sure **Options → QEMU Guest Agent** is enabled on both VMs
+Make sure **Options → QEMU Guest Agent** is enabled on all three VMs
 (`--agent enabled=1`). With the agent running in the guest, Proxmox freezes the
-filesystems while it takes a snapshot, so snapshots are consistent. Give both VMs
+filesystems while it takes a snapshot, so snapshots are consistent. Give each VM
 a fixed IP or DHCP reservation and a DNS name (e.g. `kidra-dev.lan`,
-`kidra-prod.lan`).
+`kidra-test.lan`, `kidra-prod.lan`).
 
 ## 2. Proxmox: API token for deploys
 
 The runner uses an API token that can only snapshot, roll back, start/stop and
-read the two Kidra VMs. Run on any PVE node:
+read the three Kidra VMs. Run on any PVE node:
 
 ```sh
 pveum role add KidraDeploy --privs "VM.Snapshot VM.PowerMgmt VM.Audit"
@@ -90,7 +93,7 @@ pveum user add kidra-deploy@pve --comment "Kidra CI deploys"
 pveum user token add kidra-deploy@pve ci --privsep 1 --comment "GitHub runner"
 #   -> prints the token secret (uuid) once; PVE_API_TOKEN is kidra-deploy@pve!ci=<uuid>
 
-for vmid in 201 202; do
+for vmid in 201 202 203; do
   # With privilege separation the token gets the intersection of the user's
   # and the token's permissions, so both need the ACL.
   pveum acl modify /vms/$vmid --users kidra-deploy@pve --roles KidraDeploy
@@ -108,8 +111,8 @@ What the token is used for:
 | `GET …/snapshot`, `GET …/status/current` | `VM.Audit` |
 | `GET /nodes/<node>/tasks/<upid>/status` | none (own tasks) |
 
-A token for dev only and another for prod only works too: create two tokens and
-give each one the ACL on its VM only.
+One token per environment works too: create a token for each and give each one the
+ACL on its VM only.
 
 ## 3. Provision each VM (`vm/setup.sh`)
 
@@ -117,6 +120,7 @@ Create one SSH key pair per environment for the runner (on your workstation):
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C kidra-ci-dev  -f kidra-ci-dev
+ssh-keygen -t ed25519 -N '' -C kidra-ci-test -f kidra-ci-test
 ssh-keygen -t ed25519 -N '' -C kidra-ci-prod -f kidra-ci-prod
 ```
 
@@ -153,7 +157,7 @@ sudo -u deploy editor /srv/kidra/secrets.env
 ```
 
 The bootstrap migration creates the PocketBase superuser from these on the first
-start. Use different credentials for dev and prod.
+start. Use different credentials for dev, test and prod.
 
 Record the VM host key for the `VM_KNOWN_HOSTS` secret, from the runner:
 
@@ -165,7 +169,7 @@ ssh-keyscan -t ed25519 kidra-dev.lan    # check the fingerprint against the VM c
 
 Create a small unprivileged Debian 13 LXC (1 vCPU, 512 MB–1 GB RAM, 8 GB disk).
 It only runs deploy jobs; image builds run on GitHub-hosted runners. It needs
-network access to the two VMs (SSH 22, HTTP 8090), the PVE API (8006) and
+network access to the three VMs (SSH 22, HTTP 8090), the PVE API (8006) and
 GitHub (HTTPS outbound). Nothing needs to reach it.
 
 ```sh
@@ -194,8 +198,8 @@ cd /home/runner/actions-runner && ./svc.sh install runner && ./svc.sh start
 
 Register the runner for this repository only (not the organisation). Keep
 **Settings → Actions → General → Fork pull request workflows** set to require
-approval, and only run deploy jobs on `push` to `main` (and the manual
-`release` dispatch from `main`), never on `pull_request`. If the PVE API uses a self-signed certificate, copy the PVE CA
+approval, and only run deploy jobs on `push` to `develop` or `main` (and the manual
+`deploy-prod` dispatch from `main`), never on `pull_request`. If the PVE API uses a self-signed certificate, copy the PVE CA
 (`/etc/pve/pve-root-ca.pem`) into the LXC and set `PVE_CA_FILE` for the job, or
 install it with `update-ca-certificates`.
 
@@ -208,18 +212,27 @@ Repository settings:
   - Workflow permissions: **Read repository contents** (every job requests what it
     needs), and enable **Allow GitHub Actions to create and approve pull requests**.
     release-please opens the release PR with `GITHUB_TOKEN` and fails without it.
-- **Settings → Rules → Rulesets** (or branch protection): protect `main` (no force
-  pushes or deletion; changes via PR). If you require status checks, note that the
-  release PR is created with `GITHUB_TOKEN`, so CI does **not** run on it automatically:
-  either do not require checks for it (bypass for admins) or switch release-please to a
-  GitHub App token later. No tag ruleset is needed: tags are only created by
-  release-please on `main`.
+- **Settings → General → Default branch:** `develop`, so new PRs target it.
+- **Settings → Rules → Rulesets** (or branch protection): protect `develop` and `main`
+  (no force pushes or deletion; changes via PR). Allow only merge commits for PRs into
+  `main` (the `develop` -> `main` PR and the release PR), so `develop` and `main` keep a
+  shared history; squash merges are fine for feature PRs into `develop`. If you require
+  status checks, note that the release PR and the sync PR (`main` -> `develop`) are created
+  with `GITHUB_TOKEN`, so CI does **not** run on them automatically: either do not require
+  checks for them (bypass for admins) or switch to a GitHub App token later. No tag ruleset
+  is needed: tags are only created by release-please on `main`.
 
-Create two environments under **Settings → Environments**: `dev` and `prod`.
-Restrict both to the branch `main` (Deployment branches and tags → Selected). `prod`
-must allow `main`, not tags: the prod deploy runs inside the `main` workflow run (via
-the reusable `release.yml`) or a manual `release` dispatch from `main`. If you like, add
-required reviewers to `prod`; the release then waits for approval before deploying.
+Create three environments under **Settings → Environments**, each restricted to the
+branch that deploys to it (Deployment branches and tags → Selected):
+
+| Environment | Branch | Deployed by |
+|---|---|---|
+| `dev` | `develop` | `develop.yml`, every push to `develop` |
+| `test` | `main` | `main.yml`, every push to `main` |
+| `prod` | `main` | `deploy-prod.yml`, started by hand from `main` with a release tag |
+
+If you like, add required reviewers to `prod`; a prod deploy then waits for approval.
+Each environment gets the same secrets and variables, pointing at its own VM:
 
 | Name | Kind | Example |
 |---|---|---|
@@ -237,10 +250,11 @@ Optional variables, passed through as environment variables: `KEEP_SNAPSHOTS`
 
 ## 6. Deploying
 
-A push to `main` deploys to dev. Merging the release-please release PR releases
-`vX.Y.Z` and, after the dev deploy of that commit succeeded, deploys the same image
-digest to prod (see the release process in the [README](../README.md#release-process)).
-The deploy job runs:
+A push to `develop` deploys to dev; a push to `main` deploys to test. Merging the
+release-please release PR releases `vX.Y.Z` after the test deploy of that commit
+succeeded. Prod is deployed by hand: **Actions → deploy-prod → Run workflow**, from
+`main`, with the release tag (see the [README](../README.md#branches-environments-and-releases)).
+Every deploy job runs:
 
 ```sh
 deploy/ci/deploy.sh <env> <image@digest> <commit-sha>
@@ -271,7 +285,7 @@ secrets).
 ### Manual deploy (e.g. re-deploy an older version)
 
 The easiest way is **Re-run jobs** on the GitHub workflow run of that version, or
-for prod **Actions → release → Run workflow** (from `main`, with the tag).
+for prod **Actions → deploy-prod → Run workflow** (from `main`, with the older tag).
 From the runner LXC by hand:
 
 ```sh
@@ -311,11 +325,11 @@ There are three layers:
 | PBS backup job | Proxmox Backup Server | your PBS policy | whole VM, also after losing the host or the disk |
 
 Snapshots live on the same disk as the VM, so they are not backups. Set up a
-PBS job for both VMs after the PocketBase backup has run (Datacenter → Backup →
+PBS job for all three VMs after the PocketBase backup has run (Datacenter → Backup →
 Add, or):
 
 ```sh
-pvesh create /cluster/backup --id kidra --storage pbs --vmid 201,202 \
+pvesh create /cluster/backup --id kidra --storage pbs --vmid 201,202,203 \
   --schedule "03:30" --mode snapshot --compress zstd --notes-template '{{guestname}}' \
   --prune-backups keep-daily=7,keep-weekly=4,keep-monthly=6
 ```
@@ -344,8 +358,9 @@ Edit the `Dockerfile`:
 ARG KICAD_IMAGE=kicad/kicad:10.0.8@sha256:<digest>
 ```
 
-Open a PR. CI builds the image; after merging, dev gets it automatically. Check
-SVG previews on dev before merging the release PR for prod. The first pull of a new
+Open a PR into `develop`. CI builds the image; after merging, dev gets it automatically,
+and test once `develop` is merged into `main`. Check SVG previews on test before
+deploying the release to prod. The first pull of a new
 base image on the VMs is large (about 1.5–2 GB).
 
 ## 9. Troubleshooting

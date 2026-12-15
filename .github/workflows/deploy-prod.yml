@@ -1,0 +1,135 @@
+# Deploy a release to prod, on demand. Actions -> deploy-prod -> Run workflow,
+# from `main`, with an existing release tag (vX.Y.Z).
+#
+# Only published releases can reach prod: a release tag's images (:vX.Y.Z)
+# exist only after main.yml deployed that exact commit to test and release.yml
+# published it. Deploying an older tag is a rollback to that version (the data
+# is kept; see deploy/README.md for what that means for migrations).
+#
+#   resolve   -> checks the tag, its GitHub release and its images; resolves
+#                the `full` and `slim` digests of :vX.Y.Z
+#   deploy    -> reusable deploy.yml on the self-hosted runner, environment
+#                `prod`, `full` image by digest
+#   tag-prod  -> after a successful deploy, moves :prod and :prod-slim to the
+#                deployed digests
+#
+# Required repository settings:
+#   - Settings -> Environments -> `prod`: deployment branches "Selected" ->
+#     branch `main` only (run this workflow from main); optionally required
+#     reviewers; secrets and variables as for `dev` (see deploy.yml), pointing
+#     at the kidra-prod VM.
+#   - Self-hosted runner registered to this repo with label `kidra-deploy`.
+
+name: deploy-prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deploy to prod (vX.Y.Z)
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: deploy-prod-workflow
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: resolve ${{ inputs.tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.r.outputs.image }}
+      sha: ${{ steps.r.outputs.sha }}
+      digest: ${{ steps.r.outputs.digest }}
+      slim-digest: ${{ steps.r.outputs.slim_digest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve tag, release and images
+        id: r
+        env:
+          TAG: ${{ inputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run this workflow from main (got $GITHUB_REF)"
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag '$TAG' is not of the form vX.Y.Z"
+            exit 1
+          fi
+          sha="$(git rev-parse --verify -q "refs/tags/$TAG^{commit}")" \
+            || { echo "::error::Tag $TAG does not exist"; exit 1; }
+          git merge-base --is-ancestor "$sha" origin/main \
+            || { echo "::error::Tag $TAG ($sha) is not on main"; exit 1; }
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null \
+            || { echo "::error::No GitHub release for $TAG"; exit 1; }
+
+          image="ghcr.io/${OWNER,,}/kidra"
+          digest_of() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | jq -r '.digest'
+          }
+          full="$(digest_of "$image:$TAG")" && [[ "$full" == sha256:* ]] \
+            || { echo "::error::$image:$TAG not found: the release was not published (see release.yml)"; exit 1; }
+          slim="$(digest_of "$image:$TAG-slim")" && [[ "$slim" == sha256:* ]] \
+            || { echo "::error::$image:$TAG-slim not found"; exit 1; }
+
+          {
+            echo "image=$image"
+            echo "sha=$sha"
+            echo "digest=$full"
+            echo "slim_digest=$slim"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Deploying $TAG to prod"
+            echo "- commit: \`$sha\`"
+            echo "- full: \`$image@$full\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: deploy prod
+    needs: resolve
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: prod
+      image-ref: ${{ needs.resolve.outputs.image }}@${{ needs.resolve.outputs.digest }}
+      commit: ${{ needs.resolve.outputs.sha }}
+    secrets: inherit
+
+  tag-prod:
+    name: tag prod
+    needs: [resolve, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Move :prod to the deployed digests
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          FULL: ${{ needs.resolve.outputs.digest }}
+          SLIM: ${{ needs.resolve.outputs.slim-digest }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:prod" "$IMAGE@$FULL"
+          docker buildx imagetools create -t "$IMAGE:prod-slim" "$IMAGE@$SLIM"

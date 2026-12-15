@@ -1,0 +1,72 @@
+# Reusable: deploy one image (pinned by digest) to one Kidra VM with
+# deploy/ci/deploy.sh (Proxmox snapshot first, automatic rollback on failure).
+# Called by develop.yml (dev), main.yml (test) and deploy-prod.yml (prod).
+#
+# Runs on the self-hosted runner [self-hosted, kidra-deploy]. Every caller is
+# triggered only by a push to develop or main or by a manual dispatch, never
+# by pull_request, so untrusted code never reaches this runner.
+#
+# Secrets and variables come from the GitHub environment named like the
+# deploy target (dev, test, prod); callers pass `secrets: inherit`. Each
+# environment is restricted to the branch that deploys to it (see
+# deploy/README.md, section 5).
+
+name: deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: dev, test or prod (also the name of deploy/env/<env>.env)
+        type: string
+        required: true
+      image-ref:
+        description: ghcr.io/<owner>/kidra@sha256:<digest>
+        type: string
+        required: true
+      commit:
+        description: Commit the image was built from (checked against /api/kidra/info)
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: deploy ${{ inputs.environment }}
+    runs-on: [self-hosted, kidra-deploy]
+    permissions:
+      contents: read
+    environment:
+      name: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Deploy
+        env:
+          TARGET_ENV: ${{ inputs.environment }}
+          IMAGE_REF: ${{ inputs.image-ref }}
+          COMMIT: ${{ inputs.commit }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
+          PVE_API_TOKEN: ${{ secrets.PVE_API_TOKEN }}
+          PVE_API_URL: ${{ vars.PVE_API_URL }}
+          PVE_NODE: ${{ vars.PVE_NODE }}
+          VM_ID: ${{ vars.VM_ID }}
+          VM_HOST: ${{ vars.VM_HOST }}
+          KEEP_SNAPSHOTS: ${{ vars.KEEP_SNAPSHOTS }}
+          HEALTH_TIMEOUT: ${{ vars.HEALTH_TIMEOUT }}
+          VM_HTTP_PORT: ${{ vars.VM_HTTP_PORT }}
+          PVE_INSECURE: ${{ vars.PVE_INSECURE }}
+          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
+        run: |
+          [[ "$TARGET_ENV" =~ ^(dev|test|prod)$ ]] || { echo "::error::unknown environment '$TARGET_ENV'"; exit 1; }
+          test -f deploy/ci/deploy.sh || { echo "::error::deploy/ci/deploy.sh is missing"; exit 1; }
+          bash deploy/ci/deploy.sh "$TARGET_ENV" "$IMAGE_REF" "$COMMIT"

@@ -3,9 +3,9 @@
 #
 # Triggers:
 #   - pull_request            (any target branch)
-#   - push to non-main branches
-#   - workflow_call           (main.yml calls this for pushes to main, so main
-#                              is not checked twice)
+#   - push to branches other than main and develop
+#   - workflow_call           (main.yml and develop.yml call this for pushes to
+#                              their branch, so those are not checked twice)
 #
 # Required repository settings (Settings -> Actions -> General):
 #   - "Fork pull request workflows from outside collaborators":
@@ -21,6 +21,7 @@ on:
   push:
     branches-ignore:
       - main
+      - develop
   workflow_call:
 
 permissions: {}
@@ -29,7 +30,7 @@ concurrency:
   # Outside workflow_call this cancels superseded runs of the same branch/PR.
   # When called from main.yml the caller's concurrency group applies as well.
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
+  cancel-in-progress: ${{ github.event_name != 'push' || (github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop') }}
 
 jobs:
   frontend:

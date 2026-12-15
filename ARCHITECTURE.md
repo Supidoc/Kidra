@@ -345,40 +345,51 @@ embedded (`gobuild`), and produces two targets:
 ```
 pull request ──► ci.yml (frontend + backend checks) + docker-pr.yml (build full/slim, no push)
 
+push develop ──► develop.yml
+                 ├─ ci.yml
+                 ├─ image (build-image.yml, channel dev): build full + slim
+                 │    ──► GHCR :sha-<7>, :dev (+ -slim), VERSION = <version.txt>+<sha7>
+                 └─ deploy-dev (deploy.yml, environment dev, self-hosted runner kidra-deploy)
+                      deploy/ci/deploy.sh dev ghcr.io/<owner>/kidra@sha256:… <sha>
+                        │ ssh deploy@VM (forced command kidra-deploy)
+                        ├─ status, prepare (ship compose.yaml + kidra.env, docker pull)
+                        ├─ stop app
+                        ├─ PVE API: snapshot predeploy-<time>-<digest12>
+                        ├─ up: docker compose up -d, wait for container healthy
+                        ├─ poll /api/health + /api/kidra/info .commit == <sha>
+                        ├─ ok   ──► prune old predeploy-* snapshots
+                        └─ fail ──► PVE rollback to snapshot, start VM + previous app, exit 1
+
 push main ──► main.yml
                ├─ ci.yml
                ├─ release-please: open/update the release PR
                │    (version.txt, frontend/package.json, CHANGELOG.md)
                │    merged release PR ──► tag vX.Y.Z + GitHub release
-               ├─ image (needs ci, release-please): build full + slim
-               │    ──► GHCR :sha-<7>, :dev (+ -slim)
+               ├─ image (build-image.yml, channel test) ──► :sha-<7>, :test (+ -slim)
                │    VERSION = X.Y.Z on a release commit, else <version.txt>+<sha7>
-               ├─ deploy-dev (self-hosted runner, label kidra-deploy)
-               │    deploy/ci/deploy.sh dev ghcr.io/<owner>/kidra@sha256:… <sha>
-               │      │ ssh deploy@VM (forced command kidra-deploy)
-               │      ├─ status, prepare (ship compose.yaml + kidra.env, docker pull)
-               │      ├─ stop app
-               │      ├─ PVE API: snapshot predeploy-<time>-<digest12>
-               │      ├─ up: docker compose up -d, wait for container healthy
-               │      ├─ poll /api/health + /api/kidra/info .commit == <sha>
-               │      ├─ ok   ──► prune old predeploy-* snapshots
-               │      └─ fail ──► PVE rollback to snapshot, start VM + previous app, exit 1
-               └─ release ──► release.yml (workflow_call; only if release-please
-                    │          created a release, after deploy-dev succeeded)
-                    ├─ prepare: validate tag, resolve commit
-                    ├─ image: retag the digests ──► :vX.Y.Z, :X.Y, :latest, :prod (+ -slim)
-                    ├─ ui + binaries: linux/amd64, linux/arm64, windows/amd64 archives
-                    ├─ publish-release: SHA256SUMS, gh release upload --clobber,
-                    │    image digests appended to the release notes
-                    └─ deploy-prod: same deploy.sh flow against the prod VM
+               ├─ deploy-test (deploy.yml, environment test): same deploy.sh flow, test VM
+               ├─ release ──► release.yml (workflow_call; only if release-please
+               │    │          created a release, after deploy-test succeeded)
+               │    ├─ prepare: validate tag, resolve commit
+               │    ├─ image: retag the digests ──► :vX.Y.Z, :X.Y, :latest (+ -slim)
+               │    ├─ ui + binaries: linux/amd64, linux/arm64, windows/amd64 archives
+               │    └─ publish-release: SHA256SUMS, gh release upload --clobber,
+               │         image digests appended to the release notes
+               └─ sync-develop: if main has non-merge commits missing on develop
+                    (release commit, hotfix), open PR main ──► develop (merge commit)
 
-manual ──► release.yml (workflow_dispatch from main, input tag vX.Y.Z): same jobs for an
+manual ──► deploy-prod.yml (workflow_dispatch from main, input tag vX.Y.Z)
+             ├─ resolve: tag on main, GitHub release exists, digests of :vX.Y.Z(-slim)
+             ├─ deploy (deploy.yml, environment prod): same deploy.sh flow, prod VM
+             └─ tag-prod: move :prod / :prod-slim to the deployed digests
+
+manual ──► release.yml (workflow_dispatch from main, input tag vX.Y.Z): re-publish an
            existing release; reuses :sha-<7> or rebuilds if it is missing
 ```
 
 Tags and releases created by release-please with the default `GITHUB_TOKEN` do not
 trigger other workflows, which is why the release runs inside `main.yml` instead of on
-`push: tags`. A GitHub App token for release-please would change that if it is ever needed.
+`push: tags`, and why CI does not run on the release PR or the sync PR by itself. A GitHub App token for release-please would change that if it is ever needed.
 
 Operator details (VM provisioning, PVE token, runner, environments, backups) are in
 [deploy/README.md](deploy/README.md).
