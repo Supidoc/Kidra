@@ -1,0 +1,166 @@
+# Reusable: build the `full` and `slim` targets of the root Dockerfile and push
+# them to GHCR. Called by develop.yml (channel `dev`) and main.yml (channel
+# `test`). GitHub-hosted, GHA layer cache, provenance attestation.
+#
+# Tags pushed:
+#   ghcr.io/<owner>/kidra:sha-<7>,       :<channel>
+#   ghcr.io/<owner>/kidra:sha-<7>-slim,  :<channel>-slim
+#
+# VERSION build arg: `release-version` when given (a release commit on main),
+# otherwise <version.txt>+<sha7> (semver build metadata: "built after X.Y.Z").
+#
+# Permissions: the calling job must grant `contents: read` and
+# `packages: write`.
+
+name: build-image
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: Moving tag for this branch (dev or test)
+        type: string
+        required: true
+      release-version:
+        description: X.Y.Z when this commit is a release, else empty
+        type: string
+        required: false
+        default: ""
+    outputs:
+      image:
+        description: ghcr.io/<owner>/kidra
+        value: ${{ jobs.image.outputs.image }}
+      short_sha:
+        description: Short commit SHA the images were built from
+        value: ${{ jobs.image.outputs.short_sha }}
+      digest:
+        description: Digest of the `full` image
+        value: ${{ jobs.image.outputs.digest }}
+      slim-digest:
+        description: Digest of the `slim` image
+        value: ${{ jobs.image.outputs.slim-digest }}
+
+permissions: {}
+
+jobs:
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.vars.outputs.image }}
+      short_sha: ${{ steps.vars.outputs.short_sha }}
+      digest: ${{ steps.full.outputs.digest }}
+      slim-digest: ${{ steps.slim.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Compute names and version
+        id: vars
+        env:
+          OWNER: ${{ github.repository_owner }}
+          CHANNEL: ${{ inputs.channel }}
+          RELEASE_VERSION: ${{ inputs.release-version }}
+        run: |
+          [[ "$CHANNEL" =~ ^(dev|test)$ ]] || { echo "::error::channel '$CHANNEL' must be dev or test"; exit 1; }
+          short_sha="${GITHUB_SHA::7}"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            version="$RELEASE_VERSION"
+          else
+            base="$(tr -d '[:space:]' < version.txt)"
+            [[ "$base" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version.txt '$base' is not X.Y.Z"; exit 1; }
+            # Build metadata: "built from a commit after release $base".
+            version="${base}+${short_sha}"
+          fi
+          {
+            echo "image=ghcr.io/${OWNER,,}/kidra"
+            echo "short_sha=$short_sha"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Metadata (full)
+        id: meta-full
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          tags: |
+            type=raw,value=sha-${{ steps.vars.outputs.short_sha }}
+            type=raw,value=${{ inputs.channel }}
+          labels: |
+            org.opencontainers.image.title=kidra
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+
+      - name: Metadata (slim)
+        id: meta-slim
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.vars.outputs.image }}
+          tags: |
+            type=raw,value=sha-${{ steps.vars.outputs.short_sha }}-slim
+            type=raw,value=${{ inputs.channel }}-slim
+          labels: |
+            org.opencontainers.image.title=kidra-slim
+            org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+
+      - name: Build and push (full)
+        id: full
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: full
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          tags: ${{ steps.meta-full.outputs.tags }}
+          labels: ${{ steps.meta-full.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.vars.outputs.version }}
+            COMMIT=${{ github.sha }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=full
+          cache-to: type=gha,scope=full,mode=max
+
+      - name: Build and push (slim)
+        id: slim
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          target: slim
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          tags: ${{ steps.meta-slim.outputs.tags }}
+          labels: ${{ steps.meta-slim.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.vars.outputs.version }}
+            COMMIT=${{ github.sha }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=slim
+          cache-to: type=gha,scope=slim,mode=max
+
+      - name: Summary
+        env:
+          IMAGE: ${{ steps.vars.outputs.image }}
+          VERSION: ${{ steps.vars.outputs.version }}
+          FULL_DIGEST: ${{ steps.full.outputs.digest }}
+          SLIM_DIGEST: ${{ steps.slim.outputs.digest }}
+        run: |
+          {
+            echo "### Published images (version \`${VERSION}\`)"
+            echo "- full: \`${IMAGE}@${FULL_DIGEST}\`"
+            echo "- slim: \`${IMAGE}@${SLIM_DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,59 @@
+# Push to develop: run CI, publish images to GHCR and deploy to the dev VM.
+#
+#   ci          -> reusable ci.yml (GitHub-hosted)
+#   image       -> reusable build-image.yml, channel `dev`:
+#                    ghcr.io/<owner>/kidra:sha-<7>, :dev (+ -slim)
+#   deploy-dev  -> reusable deploy.yml on the self-hosted runner, `full`
+#                  image by digest, environment `dev`
+#
+# No releases happen here; release-please runs on main only (main.yml).
+#
+# Required repository settings:
+#   - Settings -> Environments -> `dev`: deployment branches "Selected" ->
+#     branch `develop` only; secrets and variables as listed in deploy.yml /
+#     deploy/README.md (DEPLOY_SSH_KEY, VM_KNOWN_HOSTS, PVE_API_TOKEN,
+#     PVE_API_URL, PVE_NODE, VM_ID, VM_HOST).
+#   - Self-hosted runner registered to this repo with label `kidra-deploy`.
+
+name: develop
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions: {}
+
+concurrency:
+  group: develop
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: ci
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    name: image
+    needs: ci
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      channel: dev
+
+  deploy-dev:
+    name: deploy dev
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+      image-ref: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
+      commit: ${{ github.sha }}
+    secrets: inherit

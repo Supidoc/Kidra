@@ -1,46 +1,38 @@
 # Release vX.Y.Z: publish the commit that main.yml already built and deployed
-# to dev. The tag and the GitHub release (notes from CHANGELOG.md) are created
-# by release-please in main.yml; this workflow adds images, assets and prod.
+# to test. The tag and the GitHub release (notes from CHANGELOG.md) are created
+# by release-please in main.yml; this workflow adds images and assets. It does
+# not deploy: prod is deployed on demand with deploy-prod.yml, which only
+# accepts releases published here.
 #
 # Triggers:
 #   - workflow_call      from main.yml (job `release`) when release-please
 #                        created a release on this push. Inputs carry the tag,
 #                        version and the digests main.yml just pushed.
 #   - workflow_dispatch  manual re-run for an existing release tag (e.g. a
-#                        failed upload or prod deploy). Run it from `main`;
-#                        the tag's commit is looked up and must be on main.
+#                        failed upload). Run it from `main`; the tag's commit
+#                        is looked up and must be on main.
 # There is deliberately no `push: tags` trigger: tags created by release-please
 # with GITHUB_TOKEN do not start workflows (see main.yml for the GitHub App
 # token alternative).
 #
 #   prepare         -> validate the tag, resolve tag -> commit
 #   image           -> retag the digests built by main.yml as :vX.Y.Z, :X.Y,
-#                      :latest, :prod (+ -slim variants). workflow_dispatch
-#                      only: uses :sha-<7>, or builds from source if missing.
+#                      :latest (+ -slim variants). workflow_dispatch only:
+#                      uses :sha-<7>, or builds from source if missing.
+#                      (:prod is moved by deploy-prod.yml after a prod deploy.)
 #   ui, binaries    -> native archives for linux/amd64, linux/arm64,
 #                      windows/amd64 (SPA embedded, CGO disabled)
 #   publish-release -> SHA256SUMS + `gh release upload --clobber` to the
 #                      existing release, image digests appended to its notes
-#   deploy-prod     -> self-hosted runner [self-hosted, kidra-deploy], deploys
-#                      the `full` image by digest
 #
 # Permissions: the caller must grant `contents: write` and `packages: write`
-# to the calling job; each job below narrows that down. Secrets: the caller
-# uses `secrets: inherit`; prod secrets come from the `prod` environment.
+# to the calling job; each job below narrows that down. No secrets besides
+# GITHUB_TOKEN.
 #
 # Required repository settings:
 #   - Settings -> Actions -> General: fork PR approval on; read-only default
 #     workflow permissions; "Allow GitHub Actions to create and approve pull
 #     requests" (for release-please in main.yml).
-#   - Settings -> Environments -> `prod`:
-#       * Deployment branches and tags: "Selected" -> branch `main` (this
-#         workflow always runs with ref main: called from main.yml or
-#         dispatched from main).
-#       * Optional: required reviewers.
-#       * Environment secrets: DEPLOY_SSH_KEY, VM_KNOWN_HOSTS, PVE_API_TOKEN
-#         (same meaning as for `dev` in main.yml, but for kidra-prod).
-#       * Environment variables: PVE_API_URL, PVE_NODE, VM_ID, VM_HOST.
-#   - Self-hosted runner with label `kidra-deploy`.
 #   - GHCR package `kidra` visibility Public (after the first push).
 
 name: release
@@ -173,7 +165,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           image="ghcr.io/${OWNER,,}/kidra"
-          suffixes=("$TAG" "$MINOR" latest prod)
+          suffixes=("$TAG" "$MINOR" latest)
           {
             echo "image=$image"
             echo "full_tags<<EOF"
@@ -472,43 +464,3 @@ jobs:
             "$marker" "$IMAGE" "$TAG" "$FULL_DIGEST" "$IMAGE" "$TAG" "$SLIM_DIGEST")"
           printf '%s\n\n%s\n' "${body%$'\n'}" "$images" > notes.md
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
-
-  deploy-prod:
-    name: deploy prod
-    needs: [prepare, image, publish-release]
-    # Self-hosted deploy runner. Only reachable from main.yml (push to main)
-    # or a manual dispatch from main, never from pull_request.
-    runs-on: [self-hosted, kidra-deploy]
-    permissions:
-      contents: read
-    environment:
-      name: prod
-    concurrency:
-      group: deploy-prod
-      cancel-in-progress: false
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.prepare.outputs.sha }}
-          persist-credentials: false
-
-      - name: Deploy
-        env:
-          IMAGE_REF: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
-          COMMIT: ${{ needs.prepare.outputs.sha }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          VM_KNOWN_HOSTS: ${{ secrets.VM_KNOWN_HOSTS }}
-          PVE_API_TOKEN: ${{ secrets.PVE_API_TOKEN }}
-          PVE_API_URL: ${{ vars.PVE_API_URL }}
-          PVE_NODE: ${{ vars.PVE_NODE }}
-          VM_ID: ${{ vars.VM_ID }}
-          VM_HOST: ${{ vars.VM_HOST }}
-          KEEP_SNAPSHOTS: ${{ vars.KEEP_SNAPSHOTS }}
-          HEALTH_TIMEOUT: ${{ vars.HEALTH_TIMEOUT }}
-          VM_HTTP_PORT: ${{ vars.VM_HTTP_PORT }}
-          PVE_INSECURE: ${{ vars.PVE_INSECURE }}
-          PVE_CA_FILE: ${{ vars.PVE_CA_FILE }}
-        run: |
-          test -f deploy/ci/deploy.sh || { echo "::error::deploy/ci/deploy.sh is missing"; exit 1; }
-          bash deploy/ci/deploy.sh prod "$IMAGE_REF" "$COMMIT"

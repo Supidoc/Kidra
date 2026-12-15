@@ -22,7 +22,8 @@ backend/             Go module `kidra`: PocketBase + Kidra routes, library sync,
   third_party/       vendored s-expr parser (go.mod `replace`)
 deploy/              operator files: VM scripts, CI deploy script, env files, proxy
                      configs, systemd unit, Windows guide
-.github/workflows/   ci.yml, docker-pr.yml, main.yml, release.yml
+.github/workflows/   ci.yml, docker-pr.yml, develop.yml, main.yml, release.yml, deploy-prod.yml,
+                     build-image.yml and deploy.yml (reusable)
 release-please-config.json, .release-please-manifest.json
                      release-please configuration and current released version
 version.txt          current released version (maintained by release-please)
@@ -112,7 +113,7 @@ Every variant contains the same binary, with the SPA embedded (`-tags embedui`),
 
 - **Docker images on GHCR** (`ghcr.io/<owner>/kidra`), built by CI:
   - `full` (default): based on the official `kicad/kicad` image, includes kicad-cli.
-    Tags `:vX.Y.Z`, `:X.Y`, `:latest`, `:prod` (releases), `:dev` and `:sha-<7>` (main).
+    Tags `:vX.Y.Z`, `:X.Y`, `:latest` (releases), `:prod` (what prod runs), `:test` (main), `:dev` (develop) and `:sha-<7>`.
   - `slim`: distroless, no kicad-cli (no SVG previews). Same tags with a `-slim` suffix.
   - Both run as uid 1000, keep their data in `/pb_data` and listen on 8090.
 - **Compose quick start:**
@@ -163,7 +164,7 @@ data directory is PocketBase's `--dir` (`/pb_data` in the images).
 | `KIDRA_ADMIN_EMAIL`             | unset                                                          | Together with `KIDRA_ADMIN_PASSWORD`: superuser created (or its password reset) by the bootstrap migration. Both must be set.                                                                                                                                      |
 | `KIDRA_ADMIN_PASSWORD`          | unset                                                          | See above. Keep it in `secrets.env` or another 0600 file.                                                                                                                                                                                                           |
 | `KIDRA_LIBRARY_REPO`            | the Gradur_Libraries_Test GitHub repo                          | Git URL of the KiCad symbol/footprint library repository.                                                                                                                                                                                                           |
-| `KIDRA_LIBRARY_BRANCH`          | repository default branch                                      | Branch to mirror. The clone is a read-only mirror: each pull fetches this branch and hard-resets to it, so force-pushes and branch changes are followed. Dev uses `dev`, prod `main`.                                                                               |
+| `KIDRA_LIBRARY_BRANCH`          | repository default branch                                      | Branch to mirror. The clone is a read-only mirror: each pull fetches this branch and hard-resets to it, so force-pushes and branch changes are followed. Dev uses `dev`, test and prod `main`.                                                                               |
 | `KIDRA_LIBRARY_PATH`            | `<data dir>/repositories/project`                              | Where the repository is cloned.                                                                                                                                                                                                                                     |
 | `KIDRA_LIBRARY_PULL_CRON`       | `*/5 * * * *`                                                  | Pull schedule; the libraries are only re-parsed when a pull brings changes. An invalid value logs an error and uses the default.                                                                                                                                   |
 | `KIDRA_3DMODEL_DIR`             | `3dmodels`                                                     | Repo-relative directory that `${KICAD*_3DMODEL_DIR}` and `${KIPRJMOD}` in footprint model paths map to (`${KICAD_USER_BASE_DIR}` maps to the repo root).                                                                                                            |
@@ -227,34 +228,50 @@ served locally; a `pnpm patch` (`frontend/patches/online-3d-viewer@0.18.0.patch`
 viewer load it from there instead of a CDN. Draco-compressed glTF, 3DM and IFC files would
 still load their decoders from a CDN; KiCad models (STEP, WRL) do not need them.
 
-## Release process
+## Branches, environments and releases
+
+| Branch | What lands there | Deployed to |
+|---|---|---|
+| feature branches | your work, via PR into `develop` | nothing (CI only) |
+| `develop` | every finished change (default branch, PR target) | **dev**, on every push |
+| `main` | `develop`, merged by a PR with a merge commit; release PRs; hotfixes | **test**, on every push |
+| release tags `vX.Y.Z` | created on `main` by release-please | **prod**, only when started by hand |
 
 Releases are managed by [release-please](https://github.com/googleapis/release-please)
 from the commit messages on `main`; nobody creates tags by hand.
 
 - **Pull requests** run `ci.yml` (frontend lint/check/test/build, backend gofmt/vet/test)
   and `docker-pr.yml` (builds both images, pushes nothing).
-- **Merge to `main`** runs `main.yml`: CI, then `:sha-<7>` and `:dev` (plus `-slim`) are
-  pushed to GHCR and the full image is deployed by digest to the **dev** VM. These builds
-  report the version `<version.txt>+<sha7>` (e.g. `0.1.0+abc1234`: a commit after 0.1.0).
-  In parallel, release-please opens or updates the **release PR** ("chore(main): release
-  X.Y.Z"), which bumps `version.txt`, `frontend/package.json` and `CHANGELOG.md`.
+- **Push to `develop`** runs `develop.yml`: CI, then `:sha-<7>` and `:dev` (plus `-slim`)
+  are pushed to GHCR and the full image is deployed by digest to the **dev** VM.
+- **Push to `main`** (merging `develop` into `main`) runs `main.yml`: CI, then
+  `:sha-<7>` and `:test` (plus `-slim`) are pushed and deployed to the **test** VM. These
+  builds report the version `<version.txt>+<sha7>` (e.g. `0.1.0+abc1234`: a commit after
+  0.1.0). In parallel, release-please opens or updates the **release PR** ("chore(main):
+  release X.Y.Z"), which bumps `version.txt`, `frontend/package.json` and `CHANGELOG.md`.
 - **Merging the release PR** is the release. On that push release-please creates the tag
   `vX.Y.Z` and the GitHub release (notes from the changelog); the image built for that
-  commit reports `X.Y.Z`, is deployed to dev, and only after that succeeds `release.yml`
-  (called from `main.yml`) retags the same digests as `:vX.Y.Z`, `:X.Y`, `:latest` and
-  `:prod` (+ `-slim`), uploads the native archives and `SHA256SUMS` to the release, adds
-  the image digests to the release notes and deploys the same digest to **prod**.
-- **Re-running a release** (e.g. a failed upload or prod deploy): re-run the failed jobs
-  of that `main` run, or start `release` manually (Actions -> release -> Run workflow, from
-  `main`, with the tag). There are no prereleases.
+  commit reports `X.Y.Z` and is deployed to test, and only after that succeeds `release.yml`
+  (called from `main.yml`) retags the same digests as `:vX.Y.Z`, `:X.Y` and `:latest`
+  (+ `-slim`), uploads the native archives and `SHA256SUMS` to the release and adds the
+  image digests to the release notes. Prod is not touched.
+- **Deploying to prod** is manual: Actions -> deploy-prod -> Run workflow, from `main`,
+  with a release tag. It only accepts published releases, deploys the release's digest to
+  the **prod** VM and then moves `:prod` (+ `-slim`) to it. Running it with an older tag
+  rolls prod back to that version.
+- **Back to `develop`:** commits that land on `main` only (release commits, hotfixes) are
+  brought back by a sync PR `main` -> `develop`, which `main.yml` opens automatically.
+  Merge it with a merge commit.
+- **Re-running a release** (e.g. a failed upload): re-run the failed jobs of that `main`
+  run, or start `release` manually (Actions -> release -> Run workflow, from `main`, with
+  the tag). There are no prereleases.
 
 Every deploy snapshots the VM first and rolls back if the new version does not come up
 healthy; see [deploy/README.md](deploy/README.md).
 
 ## Contributing: commit messages
 
-Commit messages on `main` (with squash merges: the PR title) must follow
+Commit messages that reach `main` (with squash merges into `develop`: the PR title) must follow
 [Conventional Commits](https://www.conventionalcommits.org/), because release-please
 derives the next version and the changelog from them. Nothing checks this automatically.
 
