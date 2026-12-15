@@ -327,6 +327,7 @@ backend/
       fplib/               footprint library parser (.pretty)
       cli/                 kicad-cli lookup and SVG renderer
     library/               library sync into the database, sync route, 3D model route
+      modelsource/         3D model path resolver: model path -> source string and file
     gitrepo/               clone/pull of the library repository (git CLI)
     parts/                 part hooks and the KiCad value formatter
     notify/                message center: Raise/Resolve/ResolveMissing, read routes, cleanup cron
