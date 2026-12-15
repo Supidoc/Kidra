@@ -72,8 +72,13 @@ func (r *kicadCliRenderer) Available() bool { return true }
 
 // RenderSymbol runs `kicad-cli sym export svg --symbol <name> -o <tmp> <lib.kicad_sym>`.
 // Multi-unit symbols produce one file per unit (<name>_unit1.svg, ...); unit 1 is used.
+// The SVG is fitted to its drawing, because kicad-cli cuts off parts of field texts.
 func (r *kicadCliRenderer) RenderSymbol(ctx context.Context, libPath string, name string) ([]byte, error) {
-	return r.run(ctx, []string{"sym", "export", "svg", "--symbol", name}, libPath)
+	svg, err := r.run(ctx, []string{"sym", "export", "svg", "--symbol", name}, libPath)
+	if err != nil {
+		return nil, err
+	}
+	return FitSVG(svg), nil
 }
 
 // RenderFootprint runs `kicad-cli fp export svg --footprint <name> -o <tmp> <lib.pretty>`.
