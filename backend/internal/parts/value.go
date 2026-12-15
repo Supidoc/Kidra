@@ -8,12 +8,11 @@ import (
 	"strings"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 )
 
 // RecordValue returns the value of a part record, formatted according to its unit and whether it is numeric or raw.
-func RecordValue(partRecord *core.Record, app *pocketbase.PocketBase) string {
+func RecordValue(partRecord *core.Record, app core.App) string {
 	if partRecord == nil {
 		return ""
 	}
