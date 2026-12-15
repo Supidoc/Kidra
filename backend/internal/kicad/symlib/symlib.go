@@ -1,4 +1,5 @@
-// Package symlib parses KiCad symbol libraries (.kicad_sym).
+// Package symlib parses KiCad symbol libraries: a .kicad_sym file, or a .kicad_symdir
+// directory (KiCad 10) that holds one .kicad_sym file per symbol.
 package symlib
 
 import (
@@ -9,11 +10,17 @@ import (
 	"kidra/internal/kicad/sexpr"
 )
 
-// Library is one parsed .kicad_sym file.
+// Library is one parsed .kicad_sym file or .kicad_symdir directory.
 type Library struct {
 	Name     string
-	FileName string
+	FileName string // file or directory name inside symbols/
 	Symbols  []Symbol
+}
+
+// File is one file of a .kicad_symdir.
+type File struct {
+	Name    string
+	Content []byte
 }
 
 // Symbol is one top-level symbol of a library.
@@ -30,25 +37,41 @@ func Parse(fileName string, fileContent []byte) (*Library, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse symbol library file %q: %w", fileName, err)
 	}
-
 	if sexpr.Head(root) != "kicad_symbol_lib" {
 		return nil, fmt.Errorf("invalid symbol library file: %s", fileName)
 	}
+	return newLibrary(strings.TrimSuffix(fileName, ".kicad_sym"), fileName, root), nil
+}
 
-	symbolLibrary := &Library{
-		Name:     strings.TrimSuffix(fileName, ".kicad_sym"),
-		FileName: fileName,
-		Symbols:  make([]Symbol, 0),
+// ParseDir parses the .kicad_sym files of one .kicad_symdir. Their symbols form one
+// library, so a derived symbol finds its parent in another file. Symbols are kept in file
+// order; callers pass the files sorted by name.
+func ParseDir(dirName string, files []File) (*Library, error) {
+	root := &sexpr.Node{IsList: true, List: []*sexpr.Node{{Atom: "kicad_symbol_lib"}}}
+	for _, file := range files {
+		fileRoot, err := sexpr.ParseOne(file.Content)
+		if err != nil {
+			return nil, fmt.Errorf("parse symbol file %s/%s: %w", dirName, file.Name, err)
+		}
+		if sexpr.Head(fileRoot) != "kicad_symbol_lib" {
+			return nil, fmt.Errorf("invalid symbol file: %s/%s", dirName, file.Name)
+		}
+		root.List = append(root.List, sexpr.Children(fileRoot, "symbol")...)
 	}
+	return newLibrary(strings.TrimSuffix(dirName, ".kicad_symdir"), dirName, root), nil
+}
+
+// newLibrary collects the symbols of a parsed (kicad_symbol_lib …) root.
+func newLibrary(name, fileName string, root *sexpr.Node) *Library {
+	library := &Library{Name: name, FileName: fileName, Symbols: make([]Symbol, 0)}
 	for _, info := range collectSymbolInfos(root) {
 		symbol := Symbol{Name: info.name, Hash: info.hash, PinCount: info.pinCount}
 		if form, err := canon.LibrarySymbol(root, info.name); err == nil {
 			symbol.CanonicalHash = form.Hash
 		}
-		symbolLibrary.Symbols = append(symbolLibrary.Symbols, symbol)
+		library.Symbols = append(library.Symbols, symbol)
 	}
-
-	return symbolLibrary, nil
+	return library
 }
 
 // symbolExtends returns the parent name of a derived symbol ((extends "Parent")), or "".
