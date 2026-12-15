@@ -119,18 +119,22 @@ export const AttachmentsKindOptions = {
 } as const
 export type AttachmentsKindOptions = typeof AttachmentsKindOptions[keyof typeof AttachmentsKindOptions]
 export type AttachmentsRecord = {
+	contentHash?: string
 	created: IsoAutoDateString
 	description?: string
 	file?: FileNameString
 	id: string
 	kind?: AttachmentsKindOptions
 	name?: string
+	redistributable?: boolean
 	updated: IsoAutoDateString
 	url?: string
 }
 
 export type CategoriesRecord = {
 	created: IsoAutoDateString
+	defaultFootprintLibrary?: RecordIdString
+	defaultSymbolLibrary?: RecordIdString
 	description?: string
 	id: string
 	name: string

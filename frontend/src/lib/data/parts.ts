@@ -61,12 +61,9 @@ export type PartSaveOperation =
 	| { collection: PartCollection; action: 'update'; id: string; body: Body }
 	| { collection: PartCollection; action: 'delete'; id: string };
 
-const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
-
-/** A random record id in PocketBase's default format (15 chars of `[a-z0-9]`). */
+/** A random record id in Kidra's id format: a lowercase UUID v4. */
 export function newRecordId(): string {
-	const bytes = crypto.getRandomValues(new Uint8Array(15));
-	return Array.from(bytes, (byte) => ID_ALPHABET[byte % ID_ALPHABET.length]).join('');
+	return crypto.randomUUID();
 }
 
 function isUnsaved(id: string) {

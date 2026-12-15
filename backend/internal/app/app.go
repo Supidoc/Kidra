@@ -47,6 +47,7 @@ const (
 //	KIDRA_ENVIRONMENT         environment name for /api/kidra/info and the UI badge (dev, test, prod)
 func Wire(app *pocketbase.PocketBase) {
 	registerMigrations(app)
+	registerIdMapCleanup(app)
 
 	repoURL := config.EnvOr("KIDRA_LIBRARY_REPO", defaultLibraryRepo)
 	repoBranch := config.EnvOr("KIDRA_LIBRARY_BRANCH", "")

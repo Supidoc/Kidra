@@ -90,8 +90,11 @@ function sequentialIds() {
 }
 
 describe('newRecordId', () => {
-	it('matches the PocketBase id format', () => {
-		expect(newRecordId()).toMatch(/^[a-z0-9]{15}$/);
+	it('is a lowercase UUID v4, the id format of every collection', () => {
+		expect(newRecordId()).toMatch(
+			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+		);
+		expect(newRecordId()).not.toBe(newRecordId());
 	});
 });
 
