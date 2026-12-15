@@ -2,8 +2,11 @@ package kicadapi
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
+
+	"kidra/internal/parts"
 
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -43,5 +46,20 @@ func TestAttachmentURL(t *testing.T) {
 	record.Set("file", "")
 	if got := attachmentURL("https://kidra.example", record); got != "https://vendor.example/ds.pdf" {
 		t.Errorf("url fallback = %q", got)
+	}
+}
+
+func TestFieldObjectKeepsOrder(t *testing.T) {
+	data, err := json.Marshal(fieldObject(parts.Fields{
+		{Name: "Value", Value: "10k", Visible: true},
+		{Name: "Zeta", Value: "z"},
+		{Name: "Alpha", Value: "a"},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"Value":{"value":"10k","visible":"true"},"Zeta":{"value":"z","visible":"false"},"Alpha":{"value":"a","visible":"false"}}`
+	if string(data) != want {
+		t.Errorf("json = %s", data)
 	}
 }

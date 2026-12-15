@@ -294,7 +294,7 @@ For a relation column, use `type: 'combobox'` with `options` and a `labelAccesso
    there. Only a relation to records created in the same save (like `ratings`) needs new
    operations, plus tests in `parts.test.ts`.
 6. Optionally show it as a column in `parts/+page.svelte`, and expose it to KiCad in the
-   backend (`backend/internal/kicadapi`).
+   backend: `parts.FieldInputFromRecord` / `parts.BuildFields` (`backend/internal/parts/fields.go`).
 
 ## Conventions
 
@@ -335,7 +335,8 @@ backend/
       modelsource/         3D model path resolver: model path -> source string and file
     modelsync/             `kidra models sync`: private 3D model sync client
     gitrepo/               clone/pull of the library repository (git CLI)
-    parts/                 part hooks (server-owned version, see version.go) and the KiCad value formatter
+    parts/                 part hooks (server-owned version, see version.go), the KiCad value formatter
+                           and the ordered KiCad field builder (fields.go; pure BuildFields, used by kicadapi)
     notify/                message center: Raise/Resolve/ResolveMissing, read routes, cleanup cron
   ui/                      UI embed (-tags embedui); ui/dist is the frontend build
   pb_migrations/           JS migrations

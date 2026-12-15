@@ -2,11 +2,14 @@
 package kicadapi
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"kidra/internal/parts"
@@ -23,20 +26,47 @@ type CategoryDto struct {
 }
 
 type PartDto struct {
-	Id                string           `json:"id"`
-	Name              string           `json:"name"`
-	Description       string           `json:"description,omitempty"`
-	Fields            map[string]Field `json:"fields"`
-	ExcludeFromBom    string           `json:"exclude_from_bom"`
-	ExcludeFromBoard  string           `json:"exclude_from_board"`
-	Symbol            string           `json:"symbolIdStr,omitempty"`
-	FootprintIdString string           `json:"footprint,omitempty"`
-	Keywords          string           `json:"keywords,omitempty"`
+	Id                string      `json:"id"`
+	Name              string      `json:"name"`
+	Description       string      `json:"description,omitempty"`
+	Fields            fieldObject `json:"fields"`
+	ExcludeFromBom    string      `json:"exclude_from_bom"`
+	ExcludeFromBoard  string      `json:"exclude_from_board"`
+	Symbol            string      `json:"symbolIdStr,omitempty"`
+	FootprintIdString string      `json:"footprint,omitempty"`
+	Keywords          string      `json:"keywords,omitempty"`
 }
 
 type Field struct {
 	Value   string `json:"value"`
 	Visible string `json:"visible,omitempty"`
+}
+
+// fieldObject encodes the builder's ordered fields as the JSON object KiCad expects
+// ({"name": {"value", "visible"}}), keeping the order.
+type fieldObject parts.Fields
+
+func (fields fieldObject) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, field := range fields {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		name, err := json.Marshal(field.Name)
+		if err != nil {
+			return nil, err
+		}
+		body, err := json.Marshal(Field{Value: field.Value, Visible: strconv.FormatBool(field.Visible)})
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(name)
+		buf.WriteByte(':')
+		buf.Write(body)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
 }
 
 type KiCadEndpoint struct {
@@ -135,20 +165,18 @@ func Register(app *pocketbase.PocketBase) {
 }
 
 // partExpandKeys are the relations PartRecordToDto reads.
-var partExpandKeys = []string{"tags", "ratings", "manufacturer", "symbol", "symbol.library", "footprint", "footprint.library", "distributorParts", "distributorParts.distributor", "datasheet"}
+var partExpandKeys = append([]string{"symbol", "symbol.library", "footprint", "footprint.library"}, parts.PartFieldExpand...)
 
 // PartRecordToDto converts a part record to a PartDto, fetching related symbol and footprint information.
 // baseURL (scheme://host of the incoming request) is used for the datasheet file URL.
 // Missing relations (no manufacturer, symbol, footprint, datasheet...) are skipped.
-func PartRecordToDto(partRecord *core.Record, app *pocketbase.PocketBase, baseURL string) (PartDto, error) {
+func PartRecordToDto(partRecord *core.Record, app core.App, baseURL string) (PartDto, error) {
 	var partDto PartDto
 	partDto.Id = partRecord.Id
 	partDto.Name = parts.RecordValue(partRecord, app)
 	partDto.Description = partRecord.GetString("description")
 	partDto.ExcludeFromBom = partRecord.GetString("excludeFromBom")
 	partDto.ExcludeFromBoard = partRecord.GetString("excludeFromBoard")
-	partDto.Fields = make(map[string]Field)
-	partDto.Fields["Value"] = Field{Value: partDto.Name, Visible: "true"}
 	if failed := app.ExpandRecord(partRecord, partExpandKeys, nil); len(failed) > 0 {
 		var errs []error
 		for key, err := range failed {
@@ -161,52 +189,18 @@ func PartRecordToDto(partRecord *core.Record, app *pocketbase.PocketBase, baseUR
 		partDto.Symbol = libraryQualifiedName(symbolRecord)
 	}
 
+	// KiCad matches field names case-insensitively; "Footprint" is its canonical name.
+	var footprint, datasheet string
 	if footprintRecord := partRecord.ExpandedOne("footprint"); footprintRecord != nil {
-		// KiCad matches field names case-insensitively; "Footprint" is its canonical name.
-		partDto.Fields["Footprint"] = Field{Value: libraryQualifiedName(footprintRecord), Visible: "false"}
+		footprint = libraryQualifiedName(footprintRecord)
 	}
-
-	if manufacturerRecord := partRecord.ExpandedOne("manufacturer"); manufacturerRecord != nil {
-		partDto.Fields["Manufacturer"] = Field{Value: manufacturerRecord.GetString("name"), Visible: "false"}
-	}
-
-	partDto.Fields["Manufacturer Number"] = Field{Value: partRecord.GetString("manufacturerNumber"), Visible: "false"}
-
-	tagRecords := partRecord.ExpandedAll("tags")
-	var keywords string
-	for _, tagRecord := range tagRecords {
-		keywords += tagRecord.GetString("name") + " "
-	}
-	partDto.Keywords = keywords
-
-	partDto.Fields["Status"] = Field{Value: partRecord.GetString("status"), Visible: "false"}
-
-	ratingsRecords := partRecord.ExpandedAll("ratings")
-	for _, ratingRecord := range ratingsRecords {
-		fieldName := ratingRecord.GetString("key")
-		fieldValue := ratingRecord.GetString("value")
-		fieldVisible := "false"
-		partDto.Fields[fieldName] = Field{Value: fieldValue, Visible: fieldVisible}
-	}
-
-	distributorPartsRecords := partRecord.ExpandedAll("distributorParts")
-	for _, distributorPartsRecord := range distributorPartsRecords {
-		distributor := distributorPartsRecord.ExpandedOne("distributor")
-		if distributor == nil {
-			continue
-		}
-		fieldName := distributor.GetString("name") + " Number"
-		fieldValue := distributorPartsRecord.GetString("distributorNumber")
-		fieldVisible := "false"
-		partDto.Fields[fieldName] = Field{Value: fieldValue, Visible: fieldVisible}
-	}
-
 	if datasheetRecord := partRecord.ExpandedOne("datasheet"); datasheetRecord != nil {
-		if value := attachmentURL(baseURL, datasheetRecord); value != "" {
-			partDto.Fields["Datasheet"] = Field{Value: value, Visible: "false"}
-		}
+		datasheet = attachmentURL(baseURL, datasheetRecord)
 	}
 
+	input := parts.FieldInputFromRecord(partRecord, app, footprint, datasheet)
+	partDto.Keywords = parts.Keywords(input.Tags)
+	partDto.Fields = fieldObject(parts.BuildFields(input))
 	return partDto, nil
 }
 
