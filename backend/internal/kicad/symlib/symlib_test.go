@@ -1,6 +1,8 @@
 package symlib
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -101,5 +103,71 @@ func TestSymbolHashStability(t *testing.T) {
 	}
 	if changed["R_Small"].CanonicalHash == original["R_Small"].CanonicalHash {
 		t.Error("R_Small canonical hash did not change with its parent")
+	}
+}
+
+func readSymdir(t *testing.T, dir string) []File {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []File
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, File{Name: entry.Name(), Content: content})
+	}
+	return files
+}
+
+// A .kicad_symdir written by KiCad gives the same symbols and hashes as the same library
+// in one file; the derived LM358 finds its parent in another file.
+func TestParseDirMatchesSingleFile(t *testing.T) {
+	content, err := os.ReadFile(filepath.Join("testdata", "Opamp.kicad_sym"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	single, err := Parse("Opamp.kicad_sym", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := ParseDir("Opamp.kicad_symdir", readSymdir(t, filepath.Join("testdata", "Opamp.kicad_symdir")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir.Name != "Opamp" || dir.FileName != "Opamp.kicad_symdir" {
+		t.Errorf("name = %q, file name = %q", dir.Name, dir.FileName)
+	}
+	if len(dir.Symbols) != 2 || len(single.Symbols) != 2 {
+		t.Fatalf("symbols: dir %v, single %v", dir.Symbols, single.Symbols)
+	}
+	byName := map[string]Symbol{}
+	for _, symbol := range single.Symbols {
+		byName[symbol.Name] = symbol
+	}
+	for _, symbol := range dir.Symbols {
+		want := byName[symbol.Name]
+		if symbol != want {
+			t.Errorf("%s: dir %+v, single file %+v", symbol.Name, symbol, want)
+		}
+		if symbol.PinCount != 8 || symbol.CanonicalHash == "" {
+			t.Errorf("%s: pinCount %d, canonical hash %q", symbol.Name, symbol.PinCount, symbol.CanonicalHash)
+		}
+	}
+}
+
+func TestParseDirErrors(t *testing.T) {
+	if _, err := ParseDir("X.kicad_symdir", []File{{Name: "A.kicad_sym", Content: []byte(`(kicad_symbol_lib (symbol "A"`)}}); err == nil {
+		t.Error("broken file: no error")
+	}
+	if _, err := ParseDir("X.kicad_symdir", []File{{Name: "A.kicad_sym", Content: []byte(`(footprint "A")`)}}); err == nil {
+		t.Error("wrong head: no error")
+	}
+	empty, err := ParseDir("Empty.kicad_symdir", nil)
+	if err != nil || empty.Name != "Empty" || len(empty.Symbols) != 0 {
+		t.Errorf("empty dir: %+v, %v", empty, err)
 	}
 }

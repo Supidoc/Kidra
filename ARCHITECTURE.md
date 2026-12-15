@@ -304,7 +304,7 @@ backend/
     kicad/
       sexpr/               KiCad s-expression parser with byte offsets, helpers, render hash
       canon/               canonical symbol/footprint form for change detection
-      symlib/              symbol library parser (.kicad_sym)
+      symlib/              symbol library parser (.kicad_sym, .kicad_symdir)
       fplib/               footprint library parser (.pretty)
       cli/                 kicad-cli lookup and SVG renderer
     library/               library sync into the database, sync route, 3D model route

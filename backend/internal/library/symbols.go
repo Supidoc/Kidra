@@ -16,46 +16,90 @@ import (
 	"kidra/internal/kicad/symlib"
 )
 
-// parseSymbolLibraries reads symbols/*.kicad_sym from the repository worktree and
-// syncs the symbolLibraries/symbols collections. It returns the render jobs for
-// symbols whose preview is missing or out of date (only when rendering is available).
+// parseSymbolLibraries reads the symbol libraries in symbols/ (*.kicad_sym files and
+// *.kicad_symdir directories) from the repository worktree and syncs the
+// symbolLibraries/symbols collections. It returns the render jobs for symbols whose
+// preview is missing or out of date (only when rendering is available).
 func parseSymbolLibraries(manager *gitrepo.Manager, app core.App, renderAvailable bool) ([]renderJob, error) {
-	symbolLibraries, err := readSymbolLibraries(manager)
+	manager.RLock()
+	symbolLibraries, duplicates, err := readSymbolLibraries(os.DirFS(manager.RepoPath()))
+	manager.RUnlock()
 	if err != nil {
 		return nil, err
+	}
+	for _, duplicate := range duplicates {
+		app.Logger().Warn("symbol library skipped: another library has the same name", "path", path.Join("symbols", duplicate))
 	}
 	return updateSymbolLibrariesInDatabase(app, symbolLibraries, renderAvailable)
 }
 
-func readSymbolLibraries(manager *gitrepo.Manager) ([]*symlib.Library, error) {
-	manager.RLock()
-	defer manager.RUnlock()
-
-	repoFS := os.DirFS(manager.RepoPath())
+// readSymbolLibraries parses symbols/ of a repository. KiCad names a library after its
+// file or directory without the extension; when a .kicad_sym and a .kicad_symdir share a
+// name, the first in name order (the .kicad_sym) is used and the other is returned in
+// duplicates.
+func readSymbolLibraries(repoFS fs.FS) (libraries []*symlib.Library, duplicates []string, err error) {
 	entries, err := fs.ReadDir(repoFS, "symbols")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("read symbols directory: %w", err)
+		return nil, nil, fmt.Errorf("read symbols directory: %w", err)
 	}
 
-	symbolLibraries := make([]*symlib.Library, 0)
+	names := map[string]bool{}
+	for _, entry := range entries {
+		var library *symlib.Library
+		switch {
+		case !entry.IsDir() && path.Ext(entry.Name()) == ".kicad_sym":
+			content, err := fs.ReadFile(repoFS, path.Join("symbols", entry.Name()))
+			if err != nil {
+				return nil, nil, fmt.Errorf("read symbol library file %q: %w", entry.Name(), err)
+			}
+			library, err = symlib.Parse(entry.Name(), content)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse symbol library: %w", err)
+			}
+		case entry.IsDir() && path.Ext(entry.Name()) == ".kicad_symdir":
+			library, err = readSymbolDir(repoFS, entry.Name())
+			if err != nil {
+				return nil, nil, err
+			}
+		default:
+			continue
+		}
+		if names[library.Name] {
+			duplicates = append(duplicates, entry.Name())
+			continue
+		}
+		names[library.Name] = true
+		libraries = append(libraries, library)
+	}
+	return libraries, duplicates, nil
+}
+
+// readSymbolDir parses symbols/<dirName>, a .kicad_symdir with one .kicad_sym per symbol.
+func readSymbolDir(repoFS fs.FS, dirName string) (*symlib.Library, error) {
+	dir := path.Join("symbols", dirName)
+	entries, err := fs.ReadDir(repoFS, dir)
+	if err != nil {
+		return nil, fmt.Errorf("read symbol library directory %q: %w", dirName, err)
+	}
+	var files []symlib.File
 	for _, entry := range entries {
 		if entry.IsDir() || path.Ext(entry.Name()) != ".kicad_sym" {
 			continue
 		}
-		content, err := fs.ReadFile(repoFS, path.Join("symbols", entry.Name()))
+		content, err := fs.ReadFile(repoFS, path.Join(dir, entry.Name()))
 		if err != nil {
-			return nil, fmt.Errorf("read symbol library file %q: %w", entry.Name(), err)
+			return nil, fmt.Errorf("read symbol file %q: %w", path.Join(dirName, entry.Name()), err)
 		}
-		symbolLibrary, err := symlib.Parse(entry.Name(), content)
-		if err != nil {
-			return nil, fmt.Errorf("parse symbol library: %w", err)
-		}
-		symbolLibraries = append(symbolLibraries, symbolLibrary)
+		files = append(files, symlib.File{Name: entry.Name(), Content: content})
 	}
-	return symbolLibraries, nil
+	library, err := symlib.ParseDir(dirName, files)
+	if err != nil {
+		return nil, fmt.Errorf("parse symbol library: %w", err)
+	}
+	return library, nil
 }
 
 func updateSymbolLibrariesInDatabase(app core.App, symbolLibraries []*symlib.Library, renderAvailable bool) ([]renderJob, error) {
