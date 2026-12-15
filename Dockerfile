@@ -41,9 +41,8 @@ RUN pnpm build && test -f /src/backend/ui/dist/index.html
 FROM golang:1.27-trixie AS gobuild
 WORKDIR /src/backend
 ENV CGO_ENABLED=0
-# Module layer (third_party is a `replace` target, so it must be present for go mod download).
+# Module layer: download dependencies before copying the sources, for layer caching.
 COPY backend/go.mod backend/go.sum ./
-COPY backend/third_party ./third_party
 RUN --mount=type=cache,id=kidra-gomod,target=/go/pkg/mod \
     go mod download
 COPY backend/ ./

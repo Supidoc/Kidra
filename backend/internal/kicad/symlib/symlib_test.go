@@ -71,6 +71,9 @@ func TestSymbolPinCounts(t *testing.T) {
 		if len(symbols[name].Hash) != 64 {
 			t.Errorf("%s hash %q is not a sha256 hex", name, symbols[name].Hash)
 		}
+		if name != "Orphan" && len(symbols[name].CanonicalHash) != 64 {
+			t.Errorf("%s canonical hash %q is not a sha256 hex", name, symbols[name].CanonicalHash)
+		}
 	}
 }
 
@@ -95,5 +98,8 @@ func TestSymbolHashStability(t *testing.T) {
 	}
 	if changed["OpAmp_Dual"].Hash != original["OpAmp_Dual"].Hash {
 		t.Error("OpAmp_Dual hash changed although it did not")
+	}
+	if changed["R_Small"].CanonicalHash == original["R_Small"].CanonicalHash {
+		t.Error("R_Small canonical hash did not change with its parent")
 	}
 }

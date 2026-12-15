@@ -7,7 +7,6 @@ require (
 	github.com/pocketbase/dbx v1.12.0
 	github.com/pocketbase/pocketbase v0.40.5
 	github.com/spf13/cobra v1.10.2
-	github.com/xiam/s-expr v0.0.0-20240311144413-9d7e25c9d7d1
 )
 
 require (
@@ -63,5 +62,3 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.60.1 // indirect
 )
-
-replace github.com/xiam/s-expr => ./third_party/s-expr

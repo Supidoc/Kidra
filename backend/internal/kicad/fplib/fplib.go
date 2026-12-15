@@ -7,9 +7,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/xiam/s-expr/ast"
-	"github.com/xiam/s-expr/parser"
-
+	"kidra/internal/kicad/canon"
 	"kidra/internal/kicad/sexpr"
 )
 
@@ -22,11 +20,12 @@ type Library struct {
 
 // Footprint is one parsed .kicad_mod file.
 type Footprint struct {
-	Name     string
-	FileStem string // KiCad identifies footprints in a .pretty by file name
-	Hash     string
-	PadCount int
-	Model3D  string
+	Name          string
+	FileStem      string // KiCad identifies footprints in a .pretty by file name
+	Hash          string // render hash: changes with anything that changes the preview
+	CanonicalHash string // canon hash (see package canon)
+	PadCount      int
+	Model3D       string
 }
 
 // ParseLibrary parses every .kicad_mod in footprints/<dirName>.
@@ -60,14 +59,10 @@ func ParseLibrary(repoFS fs.FS, dirName string) (*Library, error) {
 
 // ParseFootprint parses the content of one .kicad_mod file.
 func ParseFootprint(fileName string, content []byte) (*Footprint, error) {
-	parsed, err := parser.Parse(content)
+	root, err := sexpr.ParseOne(content)
 	if err != nil {
 		return nil, fmt.Errorf("parse footprint file: %w", err)
 	}
-	if len(parsed.List()) == 0 {
-		return nil, fmt.Errorf("invalid footprint file: %s", fileName)
-	}
-	root := parsed.List()[0]
 	// "module" is the pre-KiCad-6 head; still accepted by KiCad.
 	head := sexpr.Head(root)
 	name := sexpr.Arg(root, 1)
@@ -75,21 +70,26 @@ func ParseFootprint(fileName string, content []byte) (*Footprint, error) {
 		return nil, fmt.Errorf("invalid footprint file: %s", fileName)
 	}
 
+	form, err := canon.FootprintNode(root)
+	if err != nil {
+		return nil, fmt.Errorf("canonical form of %s: %w", fileName, err)
+	}
 	return &Footprint{
-		Name:     name,
-		FileStem: strings.TrimSuffix(fileName, ".kicad_mod"),
-		Hash:     sexpr.Hash(root),
-		PadCount: footprintPadCount(root),
-		Model3D:  footprintModel(root),
+		Name:          name,
+		FileStem:      strings.TrimSuffix(fileName, ".kicad_mod"),
+		Hash:          sexpr.Hash(root),
+		CanonicalHash: form.Hash,
+		PadCount:      footprintPadCount(root),
+		Model3D:       footprintModel(root),
 	}, nil
 }
 
 // footprintPadCount counts the unique, non-empty pad numbers of a footprint.
-func footprintPadCount(footprint *ast.Node) int {
+func footprintPadCount(footprint *sexpr.Node) int {
 	pads := make(map[string]struct{})
 	for _, pad := range sexpr.Children(footprint, "pad") {
 		number := strings.TrimSpace(sexpr.Arg(pad, 1))
-		if number == "" || number == `""` {
+		if number == "" {
 			continue
 		}
 		pads[number] = struct{}{}
@@ -98,7 +98,7 @@ func footprintPadCount(footprint *ast.Node) int {
 }
 
 // footprintModel returns the path of the first (model "...") of a footprint, or "".
-func footprintModel(footprint *ast.Node) string {
+func footprintModel(footprint *sexpr.Node) string {
 	for _, model := range sexpr.Children(footprint, "model") {
 		if path := sexpr.Arg(model, 1); path != "" {
 			return path
