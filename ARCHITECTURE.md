@@ -163,7 +163,10 @@ pane. `AttachmentPreview` has no PocketBase dependency, so other pages can reuse
 ### Symbol, footprint and 3D previews
 
 The backend renders `preview` SVGs of symbols and footprints with kicad-cli when it is
-installed (otherwise the field is empty and the UI says "No preview available"), and serves
+installed (otherwise the field is empty and the UI says "No preview available"). kicad-cli
+sizes a symbol SVG without part of the field texts, so `cli.FitSVG` grows its viewBox to the
+drawn geometry; when preview rendering changes, `previewVersion` in `symlib` is bumped so
+every symbol is rendered again. The backend also serves
 footprint 3D models through `/api/footprint-model/{id}`. `lib/data/kicad-previews.ts` builds the
 SVG URLs and fetches the model; the model route needs the `Authorization` header, so the model
 is fetched as a blob and shown through an object URL.

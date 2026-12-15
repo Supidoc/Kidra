@@ -107,6 +107,11 @@ func symbolPinNumbers(symbol *sexpr.Node) map[string]struct{} {
 	return pins
 }
 
+// previewVersion is mixed into the render hash. Bump it when the way previews are made
+// changes, so every stored preview is rendered again.
+// 2: SVGs are fitted to their drawing (cli.FitSVG).
+const previewVersion = "preview-2"
+
 // symbolInfo is what the symbol parser extracts per top-level symbol.
 type symbolInfo struct {
 	name     string
@@ -152,9 +157,9 @@ func collectSymbolInfos(library *sexpr.Node) []symbolInfo {
 			if len(value.pins) == 0 {
 				value.pins = parentValue.pins
 			}
-			value.hash = sexpr.Hash(node, parentValue.hash)
+			value.hash = sexpr.Hash(node, previewVersion, parentValue.hash)
 		} else {
-			value.hash = sexpr.Hash(node)
+			value.hash = sexpr.Hash(node, previewVersion)
 		}
 		cache[name] = value
 		return value
