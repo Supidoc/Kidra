@@ -46,6 +46,7 @@ const (
 //	                          "true" lets the download proxy fetch from private networks
 func Wire(app *pocketbase.PocketBase) {
 	registerMigrations(app)
+	registerIdMapCleanup(app)
 
 	repoURL := config.EnvOr("KIDRA_LIBRARY_REPO", defaultLibraryRepo)
 	repoBranch := config.EnvOr("KIDRA_LIBRARY_BRANCH", "")
