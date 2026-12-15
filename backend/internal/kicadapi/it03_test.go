@@ -85,9 +85,10 @@ func get(t *testing.T, handler http.Handler, path string, into any) {
 
 // decoded is a part response as KiCad reads it.
 type decoded struct {
-	Id     string
-	Name   string
-	Fields map[string]Field
+	Id       string
+	Name     string
+	Keywords string
+	Fields   map[string]Field
 }
 
 // IT-03: the list and the single part send name = part id, and Value holds the part's value.
@@ -106,8 +107,9 @@ func TestPartsListAndSingleSendIdAsName(t *testing.T) {
 	twin := newRecord(t, app, "parts", map[string]any{
 		"category": category.Id, "status": "Active", "isNumeric": false, "valueRaw": "4k7",
 	})
+	tag := newRecord(t, app, "tags", map[string]any{"name": "opamp"})
 	raw := newRecord(t, app, "parts", map[string]any{
-		"category": category.Id, "status": "Active", "isNumeric": false, "valueRaw": "LM358",
+		"tags": []string{tag.Id}, "category": category.Id, "status": "Active", "isNumeric": false, "valueRaw": "LM358",
 	})
 	newRecord(t, app, "parts", map[string]any{
 		"category": category.Id, "status": "Obsolete", "isNumeric": false, "valueRaw": "old",
@@ -140,5 +142,12 @@ func TestPartsListAndSingleSendIdAsName(t *testing.T) {
 	}
 	if got := single.Fields["Value"]; got.Value != "LM358" || got.Visible != "true" {
 		t.Errorf("single: Value = %+v", got)
+	}
+	// Keywords go top-level only; a ki_keywords field would land on placed symbols.
+	if single.Keywords != "opamp" {
+		t.Errorf("single: keywords = %q, want opamp", single.Keywords)
+	}
+	if _, ok := single.Fields["ki_keywords"]; ok {
+		t.Error("single: ki_keywords sent as a field")
 	}
 }

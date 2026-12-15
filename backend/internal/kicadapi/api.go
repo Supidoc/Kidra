@@ -199,7 +199,15 @@ func PartRecordToDto(partRecord *core.Record, app core.App, baseURL string) (Par
 
 	input := parts.FieldInputFromRecord(partRecord, app, footprint, datasheet)
 	partDto.Keywords = parts.Keywords(input.Tags)
-	partDto.Fields = fieldObject(parts.BuildFields(input))
+	// KiCad takes the keywords from the top-level "keywords"; as a field, ki_keywords would
+	// become an extra field on placed symbols. Generated library symbols keep it (Phase B).
+	var fields parts.Fields
+	for _, field := range parts.BuildFields(input) {
+		if field.Name != "ki_keywords" {
+			fields = append(fields, field)
+		}
+	}
+	partDto.Fields = fieldObject(fields)
 	return partDto, nil
 }
 
