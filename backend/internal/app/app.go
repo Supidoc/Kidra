@@ -39,6 +39,7 @@ const (
 //	KIDRA_LIBRARY_PULL_CRON   pull schedule (default every 5 minutes)
 //	KIDRA_3DMODEL_DIR         repo-relative dir that ${KICAD*_3DMODEL_DIR} maps to
 //	KIDRA_KICAD_CLI           kicad-cli binary for SVG previews (default: PATH lookup)
+//	KIDRA_GIT                 git binary for the library sync (default: PATH lookup)
 //	KIDRA_KICAD_STOCK_3DMODEL_DIR
 //	                          KiCad's stock 3D models for ${KICAD<n>_3DMODEL_DIR}
 //	                          (default: first existing common install location)

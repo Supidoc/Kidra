@@ -1,39 +1,43 @@
 package gitrepo
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
-
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 // sourceRepo is a local "remote" with a main and a dev branch.
 type sourceRepo struct {
 	t    *testing.T
 	path string
-	repo *git.Repository
+}
+
+// gitIn runs git in dir for test setup.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	git, err := LookupGit()
+	if err != nil {
+		t.Skip(err)
+	}
+	out, err := git.run(context.Background(), dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func newSourceRepo(t *testing.T) *sourceRepo {
 	t.Helper()
 	path := t.TempDir()
-	repo, err := git.PlainInitWithOptions(path, &git.PlainInitOptions{
-		InitOptions: git.InitOptions{DefaultBranch: plumbing.NewBranchReferenceName("main")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	source := &sourceRepo{t: t, path: path, repo: repo}
+	gitIn(t, path, "init", "--quiet", "--initial-branch=main")
+	gitIn(t, path, "config", "user.name", "test")
+	gitIn(t, path, "config", "user.email", "test@example.com")
+	gitIn(t, path, "config", "commit.gpgsign", "false")
+	source := &sourceRepo{t: t, path: path}
 	source.commit("lib.txt", "main v1")
 	// dev starts from main, then diverges.
-	head, _ := repo.Head()
-	if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("dev"), head.Hash())); err != nil {
-		t.Fatal(err)
-	}
+	gitIn(t, path, "branch", "dev")
 	source.checkout("dev")
 	source.commit("lib.txt", "dev v1")
 	source.checkout("main")
@@ -42,28 +46,17 @@ func newSourceRepo(t *testing.T) *sourceRepo {
 
 func (source *sourceRepo) checkout(branch string) {
 	source.t.Helper()
-	worktree, _ := source.repo.Worktree()
-	if err := worktree.Checkout(&git.CheckoutOptions{Branch: plumbing.NewBranchReferenceName(branch), Force: true}); err != nil {
-		source.t.Fatal(err)
-	}
+	gitIn(source.t, source.path, "checkout", "--quiet", "--force", branch)
 }
 
-func (source *sourceRepo) commit(file string, content string) plumbing.Hash {
+func (source *sourceRepo) commit(file string, content string) string {
 	source.t.Helper()
-	worktree, _ := source.repo.Worktree()
 	if err := os.WriteFile(filepath.Join(source.path, file), []byte(content), 0o644); err != nil {
 		source.t.Fatal(err)
 	}
-	if _, err := worktree.Add(file); err != nil {
-		source.t.Fatal(err)
-	}
-	hash, err := worktree.Commit(content, &git.CommitOptions{
-		Author: &object.Signature{Name: "test", Email: "test@example.com", When: time.Now()},
-	})
-	if err != nil {
-		source.t.Fatal(err)
-	}
-	return hash
+	gitIn(source.t, source.path, "add", file)
+	gitIn(source.t, source.path, "commit", "--quiet", "-m", content)
+	return gitIn(source.t, source.path, "rev-parse", "HEAD")
 }
 
 func readLib(t *testing.T, manager *Manager) string {
@@ -122,11 +115,7 @@ func TestGitManagerBranchAndForcePush(t *testing.T) {
 	}
 
 	// Force-push: dev is rewritten to a commit that is not a descendant.
-	mainHead, _ := source.repo.Reference(plumbing.NewBranchReferenceName("main"), true)
-	if err := source.repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName("dev"), mainHead.Hash())); err != nil {
-		t.Fatal(err)
-	}
-	source.checkout("dev")
+	gitIn(t, source.path, "checkout", "--quiet", "--force", "-B", "dev", "main")
 	rewritten := source.commit("lib.txt", "dev rewritten")
 	if rewritten == devV2 {
 		t.Fatal("expected a different commit")
@@ -161,9 +150,8 @@ func TestGitManagerSwitchBranchOnExistingClone(t *testing.T) {
 	if got := readLib(t, mainManager); got != "main v1" {
 		t.Fatalf("lib = %q, want main v1", got)
 	}
-	head, _ := mainManager.repo.Head()
-	if head.Name() != plumbing.NewBranchReferenceName("main") {
-		t.Fatalf("HEAD = %s, want refs/heads/main", head.Name())
+	if head := gitIn(t, clonePath, "symbolic-ref", "HEAD"); head != "refs/heads/main" {
+		t.Fatalf("HEAD = %s, want refs/heads/main", head)
 	}
 	mustPull(t, mainManager, false)
 }
@@ -183,9 +171,8 @@ func TestGitManagerChangedRepoURL(t *testing.T) {
 	if got := readLib(t, newManager); got != "new repo dev" {
 		t.Fatalf("lib = %q, want new repo dev", got)
 	}
-	remote, _ := newManager.repo.Remote("origin")
-	if urls := remote.Config().URLs; len(urls) != 1 || urls[0] != newSource.path {
-		t.Fatalf("origin = %v, want %s", urls, newSource.path)
+	if origin := gitIn(t, clonePath, "remote", "get-url", "origin"); origin != newSource.path {
+		t.Fatalf("origin = %s, want %s", origin, newSource.path)
 	}
 	mustPull(t, newManager, false)
 }
@@ -198,5 +185,102 @@ func TestGitManagerMissingBranch(t *testing.T) {
 	}
 	if manager.Ready() {
 		t.Fatal("failed clone must not leave a ready repository")
+	}
+}
+
+// Untracked files in the mirror are removed with the next change.
+func TestGitManagerCleansUntrackedFiles(t *testing.T) {
+	source := newSourceRepo(t)
+	clonePath := filepath.Join(t.TempDir(), "clone")
+	manager, _ := New(source.path, clonePath, "main")
+	mustPull(t, manager, true)
+
+	stray := filepath.Join(clonePath, "stray.txt")
+	if err := os.WriteFile(stray, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	source.commit("lib.txt", "main v2")
+	mustPull(t, manager, true)
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Fatalf("stray file still there: %v", err)
+	}
+}
+
+// A clone path inside another repository (a data dir in a source checkout) is cloned,
+// not mistaken for that repository.
+func TestGitManagerClonePathInsideAnotherRepo(t *testing.T) {
+	source := newSourceRepo(t)
+	outer := t.TempDir()
+	gitIn(t, outer, "init", "--quiet")
+	clonePath := filepath.Join(outer, "pb_data", "repositories", "project")
+	manager, _ := New(source.path, clonePath, "main")
+	mustPull(t, manager, true)
+	if got := readLib(t, manager); got != "main v1" {
+		t.Fatalf("lib = %q, want main v1", got)
+	}
+	if top := gitIn(t, clonePath, "rev-parse", "--show-toplevel"); top != clonePath {
+		t.Fatalf("toplevel = %s, want %s", top, clonePath)
+	}
+}
+
+// A missing git binary is reported by Pull, not by New.
+func TestGitManagerWithoutGit(t *testing.T) {
+	t.Setenv("KIDRA_GIT", filepath.Join(t.TempDir(), "no-git"))
+	manager, err := New("https://example.invalid/lib.git", t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Pull(); err == nil {
+		t.Fatal("expected an error without git")
+	}
+}
+
+// With git-lfs installed, a clone is set up for LFS.
+func TestGitManagerLFSConfig(t *testing.T) {
+	git, err := LookupGit()
+	if err != nil || !git.HasLFS(context.Background()) {
+		t.Skip("git-lfs not installed")
+	}
+	source := newSourceRepo(t)
+	clonePath := filepath.Join(t.TempDir(), "clone")
+	manager, _ := New(source.path, clonePath, "")
+	mustPull(t, manager, true)
+	if got := gitIn(t, clonePath, "config", "--local", "filter.lfs.process"); got != "git-lfs filter-process" {
+		t.Fatalf("filter.lfs.process = %q", got)
+	}
+}
+
+// With git-lfs installed, LFS files are checked out with their content, on clone and
+// on later pulls (file:// remotes need no LFS server).
+func TestGitManagerLFSContent(t *testing.T) {
+	git, err := LookupGit()
+	if err != nil || !git.HasLFS(context.Background()) {
+		t.Skip("git-lfs not installed")
+	}
+	source := newSourceRepo(t)
+	for _, entry := range lfsConfig {
+		gitIn(t, source.path, "config", entry[0], entry[1])
+	}
+	gitIn(t, source.path, "lfs", "track", "*.step")
+	gitIn(t, source.path, "add", ".gitattributes")
+	source.commit("model.step", "solid model v1")
+
+	clonePath := filepath.Join(t.TempDir(), "clone")
+	manager, _ := New("file://"+source.path, clonePath, "main")
+	mustPull(t, manager, true)
+	readModel := func() string {
+		data, err := os.ReadFile(filepath.Join(clonePath, "model.step"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if got := readModel(); got != "solid model v1" {
+		t.Fatalf("model after clone = %q", got)
+	}
+	source.commit("model.step", "solid model v2")
+	mustPull(t, manager, true)
+	if got := readModel(); got != "solid model v2" {
+		t.Fatalf("model after pull = %q", got)
 	}
 }

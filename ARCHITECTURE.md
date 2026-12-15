@@ -308,7 +308,7 @@ backend/
       fplib/               footprint library parser (.pretty)
       cli/                 kicad-cli lookup and SVG renderer
     library/               library sync into the database, sync route, 3D model route
-    gitrepo/               clone/pull of the library repository
+    gitrepo/               clone/pull of the library repository (git CLI)
     parts/                 part hooks and the KiCad value formatter
   ui/                      UI embed (-tags embedui); ui/dist is the frontend build
   pb_migrations/           JS migrations
@@ -355,7 +355,7 @@ meant for native installs; containers get their environment from compose `env_fi
 `backend/internal/web/info.go` adds the public `GET /api/kidra/info` (`version` and `commit`,
 set by `-ldflags -X kidra/internal/config.Version=… -X kidra/internal/config.Commit=…`;
 whether kicad-cli is available and its version; `environment` from `KIDRA_ENVIRONMENT`) and the `kidra health` command, which exits 0 when `GET /api/health` answers 200.
-It runs without opening the data dir, so the distroless image can use it as `HEALTHCHECK`.
+It runs without opening the data dir, so both images can use it as `HEALTHCHECK`.
 The sidebar (`lib/data/server-info.ts`) shows that version (dev and test builds are
 `<version.txt>+<sha7>`), a badge for every environment except prod, and a "Source code"
 link to the running commit.
@@ -374,8 +374,13 @@ embedded (`gobuild`), and produces two targets:
 - `full` (default): `FROM kicad/kicad:10.0.x` pinned by digest, user `kicad` (uid 1000),
   with kicad-cli (`KIDRA_KICAD_CLI=/usr/bin/kicad-cli`) and
   `KIDRA_KICAD_STOCK_3DMODEL_DIR=/kicad-3dmodels` (a mount point; the image has no 3D
-  models). Sudo is removed.
-- `slim`: distroless static, uid 1000, no kicad-cli.
+  models). git-lfs is added (git is in the base image); sudo is removed.
+- `slim`: Alpine with git and git-lfs, uid 1000, no kicad-cli. Alpine rather than Debian
+  slim because Debian's git pulls in Perl (139 MB vs 378 MB image); the binary is static.
+
+The library sync runs the git CLI (`internal/gitrepo`): clone, fetch and a forced checkout
+of the mirrored branch, never prompting for credentials. When git-lfs is installed the
+clone gets the LFS filter in its own config, so LFS files arrive with their content.
 
 ### CI/CD
 

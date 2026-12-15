@@ -4,7 +4,7 @@
 #
 # Targets:
 #   full (default, last stage)  kidra + kicad-cli, based on the official kicad/kicad image
-#   slim                        kidra only (distroless, no kicad-cli: no SVG previews)
+#   slim                        kidra + git, no kicad-cli (no SVG previews), Alpine
 #   web / gobuild               intermediate build stages
 #
 # Build args:
@@ -58,9 +58,13 @@ RUN --mount=type=cache,id=kidra-gomod,target=/go/pkg/mod \
  && mkdir -p /out/pb_data
 
 # ---------------------------------------------------------------------------
-# slim: distroless, no kicad-cli
+# slim: Alpine with git and git-lfs (the library sync runs the git CLI), no
+# kicad-cli. Alpine because Debian's git pulls in Perl (~130 MB vs ~20 MB); the
+# binary is static (CGO_ENABLED=0), so musl doesn't matter.
 # ---------------------------------------------------------------------------
-FROM gcr.io/distroless/static-debian13 AS slim
+FROM alpine:3.25 AS slim
+RUN apk add --no-cache ca-certificates git git-lfs \
+ && adduser -D -u 1000 -s /sbin/nologin kidra
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG SOURCE_URL=https://github.com/Supidoc/Kidra
@@ -87,9 +91,12 @@ CMD ["serve", "--http=0.0.0.0:8090", "--dir=/pb_data"]
 # ---------------------------------------------------------------------------
 FROM ${KICAD_IMAGE} AS full
 USER root
-# Drop the base image's passwordless sudo (sudo refuses removal without a root
-# password unless SUDO_FORCE_REMOVE=yes); create the data and app dirs.
-RUN sed -i '/^%sudo[[:space:]]\+ALL=(ALL)[[:space:]]\+NOPASSWD:[[:space:]]*ALL$/d' /etc/sudoers \
+# Add git-lfs (git is in the base image; the library sync runs the git CLI), drop the
+# base image's passwordless sudo (sudo refuses removal without a root password unless
+# SUDO_FORCE_REMOVE=yes) and create the data and app dirs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git git-lfs \
+ && sed -i '/^%sudo[[:space:]]\+ALL=(ALL)[[:space:]]\+NOPASSWD:[[:space:]]*ALL$/d' /etc/sudoers \
  && gpasswd -d kicad sudo \
  && SUDO_FORCE_REMOVE=yes apt-get purge -y --auto-remove sudo \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb \
