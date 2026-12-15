@@ -27,6 +27,8 @@ type KidraInfo struct {
 	Commit       string `json:"commit"`
 	KicadCli     bool   `json:"kicadCli"`
 	KicadVersion string `json:"kicadVersion"`
+	// Environment is KIDRA_ENVIRONMENT (e.g. dev, test, prod); empty when unset.
+	Environment string `json:"environment"`
 }
 
 // kicadCliInfo runs `kicad-cli version` once (lazily) and caches the result.
@@ -57,6 +59,7 @@ func RegisterInfoRoute(app core.App) {
 				Commit:       config.Commit,
 				KicadCli:     available,
 				KicadVersion: kicadVersion,
+				Environment:  config.EnvOr("KIDRA_ENVIRONMENT", ""),
 			})
 		})
 		return se.Next()

@@ -344,10 +344,13 @@ app name/URL, trusted proxy, backups, superuser from `KIDRA_ADMIN_*`) once.
 `backend/internal/config/envfile.go`) before anything else and never overrides variables already set. It is
 meant for native installs; containers get their environment from compose `env_file`.
 
-`backend/internal/web/info.go` adds the public `GET /api/kidra/info` (`version` and `commit`, set by
-`-ldflags -X kidra/internal/config.Version=… -X kidra/internal/config.Commit=…`, plus whether kicad-cli is available and its
-version) and the `kidra health` command, which exits 0 when `GET /api/health` answers 200.
+`backend/internal/web/info.go` adds the public `GET /api/kidra/info` (`version` and `commit`,
+set by `-ldflags -X kidra/internal/config.Version=… -X kidra/internal/config.Commit=…`;
+whether kicad-cli is available and its version; `environment` from `KIDRA_ENVIRONMENT`) and the `kidra health` command, which exits 0 when `GET /api/health` answers 200.
 It runs without opening the data dir, so the distroless image can use it as `HEALTHCHECK`.
+The sidebar (`lib/data/server-info.ts`) shows that version (dev and test builds are
+`<version.txt>+<sha7>`), a badge for every environment except prod, and a "Source code"
+link to the running commit.
 
 ### Images
 

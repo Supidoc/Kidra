@@ -118,7 +118,7 @@ func TestStaticSPA(t *testing.T) {
 			Method:          http.MethodGet,
 			URL:             "/api/kidra/info",
 			ExpectedStatus:  200,
-			ExpectedContent: []string{`"version":"dev"`, `"commit":"unknown"`, `"kicadCli":`},
+			ExpectedContent: []string{`"version":"dev"`, `"commit":"unknown"`, `"kicadCli":`, `"environment":""`},
 		},
 	}
 	for _, scenario := range scenarios {
