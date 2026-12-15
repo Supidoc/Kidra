@@ -1,13 +1,15 @@
 <script lang="ts">
 	import * as Sidebar from '#lib/components/ui/sidebar/index.js';
-	import { CodeXmlIcon, GalleryVerticalEndIcon, Moon, Sun } from '@lucide/svelte';
+	import { BellIcon, CodeXmlIcon, GalleryVerticalEndIcon, Moon, Sun } from '@lucide/svelte';
 	import type { ComponentProps } from 'svelte';
 	import { page } from '$app/state';
 	import { navigation } from '#lib/navigation.ts';
 	import { mode, toggleMode } from 'mode-watcher';
 	import NavUser from './nav-user.svelte';
 	import { version } from '$app/env';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { badgeLabel } from '#lib/data/notifications.ts';
+	import { notifications } from '#lib/data/notifications.svelte.ts';
 	import {
 		environmentBadge,
 		loadServerInfo,
@@ -25,7 +27,9 @@
 
 	onMount(() => {
 		loadServerInfo().then((info) => (serverInfo = info));
+		notifications.start();
 	});
+	onDestroy(() => notifications.stop());
 
 	function isActive(url: string) {
 		return page.url.pathname === url || page.url.pathname.startsWith(url + '/');
@@ -94,6 +98,21 @@
 	</Sidebar.Content>
 	<Sidebar.Footer>
 		<Sidebar.Menu>
+			<Sidebar.MenuItem>
+				<Sidebar.MenuButton isActive={isActive('/app/notifications')}>
+					{#snippet child({ props })}
+						<a href="/app/notifications" {...props}>
+							<BellIcon />
+							<span>Notifications</span>
+						</a>
+					{/snippet}
+				</Sidebar.MenuButton>
+				{#if notifications.unread > 0}
+					<Sidebar.MenuBadge aria-label={`${notifications.unread} unread`}
+						>{badgeLabel(notifications.unread)}</Sidebar.MenuBadge
+					>
+				{/if}
+			</Sidebar.MenuItem>
 			<Sidebar.MenuItem>
 				<Sidebar.MenuButton size="lg">
 					{#snippet child({ props })}

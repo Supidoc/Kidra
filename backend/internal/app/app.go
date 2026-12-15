@@ -13,6 +13,7 @@ import (
 	"kidra/internal/kicad/cli"
 	"kidra/internal/kicadapi"
 	"kidra/internal/library"
+	"kidra/internal/notify"
 	"kidra/internal/parts"
 	"kidra/internal/web"
 )
@@ -61,6 +62,7 @@ func Wire(app *pocketbase.PocketBase) {
 	kicadapi.Register(app)
 	web.RegisterDownloadProxy(app)
 	parts.RegisterHooks(app)
+	notify.Register(app)
 	library.RegisterModelRoutes(app, func() *gitrepo.Manager { return gitManager }, modelDir, stockModelDir)
 	library.RegisterSyncRoute(app, func() *library.Sync { return librarySync })
 
