@@ -332,10 +332,11 @@ backend/
       fplib/               footprint library parser (.pretty)
       cli/                 kicad-cli lookup and SVG renderer
     library/               library sync into the database, sync route, 3D model route,
-                           attachment contentHash hook (private models)
+                           attachment contentHash hook (private models),
+                           LibraryReader (working tree / last commit of the library branch)
       modelsource/         3D model path resolver: model path -> source string and file
     modelsync/             `kidra models sync`: private 3D model sync client
-    gitrepo/               clone/pull of the library repository (git CLI)
+    gitrepo/               clone/pull of the library repository, standalone mode (git CLI)
     parts/                 part hooks (server-owned version, see version.go), the KiCad value formatter
                            and the ordered KiCad field builder (fields.go; pure BuildFields, used by kicadapi)
     notify/                message center: Raise/Resolve/ResolveMissing, read routes, cleanup cron
@@ -410,6 +411,15 @@ embedded (`gobuild`), and produces two targets:
 The library sync runs the git CLI (`internal/gitrepo`): clone, fetch and a forced checkout
 of the mirrored branch, never prompting for credentials. When git-lfs is installed the
 clone gets the LFS filter in its own config, so LFS files arrive with their content.
+
+`KIDRA_LIBRARY_MODE=standalone` (`gitrepo.NewStandalone`) uses a member's repository in
+place: `Pull` only checks that `KIDRA_LIBRARY_PATH` is a repository root and whether a
+stat fingerprint of `symbols/` and `footprints/` changed; it never fetches, resets, cleans
+or writes git config. `library.Sync.Watch` polls that fingerprint and runs the sync once it
+has been stable for one interval. `library.LibraryReader` reads a symbol (a complete
+library file containing it and its extends chain) or a footprint either from the working
+tree (`NewWorkingTreeReader`, what the UI shows) or from the last commit of the library
+branch via `git cat-file`/`ls-tree` (`NewCommittedReader`, for exports).
 
 ### CI/CD
 

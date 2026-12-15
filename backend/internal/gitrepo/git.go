@@ -55,6 +55,12 @@ func (e *GitError) Error() string {
 // run executes git in dir (the current directory when empty) and returns its trimmed
 // stdout. git never prompts: a missing credential fails instead of hanging the sync.
 func (g *Git) run(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := g.output(ctx, dir, args...)
+	return strings.TrimSpace(string(out)), err
+}
+
+// output is run without trimming, for file content.
+func (g *Git) output(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 
@@ -72,15 +78,15 @@ func (g *Git) run(ctx context.Context, dir string, args ...string) (string, erro
 	err := cmd.Run()
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("git %s: timed out after %s", strings.Join(args, " "), commandTimeout)
+			return nil, fmt.Errorf("git %s: timed out after %s", strings.Join(args, " "), commandTimeout)
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return "", &GitError{Args: args, ExitCode: exitErr.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
+			return nil, &GitError{Args: args, ExitCode: exitErr.ExitCode(), Stderr: strings.TrimSpace(stderr.String())}
 		}
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return stdout.Bytes(), nil
 }
 
 // exitCode returns the exit code of a failed git call, or -1.

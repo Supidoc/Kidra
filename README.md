@@ -166,10 +166,12 @@ data directory is PocketBase's `--dir` (`/pb_data` in the images).
 | `KIDRA_TRUSTED_PROXY`           | unset                                                          | `1`/`true`/`yes`/`on` makes PocketBase take the client IP from `X-Forwarded-For` (set it behind a reverse proxy only). Applied once by the bootstrap migration.                                                                                                       |
 | `KIDRA_ADMIN_EMAIL`             | unset                                                          | Together with `KIDRA_ADMIN_PASSWORD`: superuser created (or its password reset) by the bootstrap migration. Both must be set.                                                                                                                                      |
 | `KIDRA_ADMIN_PASSWORD`          | unset                                                          | See above. Keep it in `secrets.env` or another 0600 file.                                                                                                                                                                                                           |
-| `KIDRA_LIBRARY_REPO`            | the Gradur_Libraries_Test GitHub repo                          | Git URL of the KiCad symbol/footprint library repository: symbol libraries in `symbols/` (`*.kicad_sym` files or KiCad 10 `*.kicad_symdir` directories), footprint libraries in `footprints/*.pretty`.                                                                                                                                                                                                           |
-| `KIDRA_LIBRARY_BRANCH`          | repository default branch                                      | Branch to mirror. The clone is a read-only mirror: each pull fetches this branch and hard-resets to it, so force-pushes and branch changes are followed. Dev uses `dev`, test and prod `main`.                                                                               |
-| `KIDRA_LIBRARY_PATH`            | `<data dir>/repositories/project`                              | Where the repository is cloned.                                                                                                                                                                                                                                     |
-| `KIDRA_LIBRARY_PULL_CRON`       | `*/5 * * * *`                                                  | Pull schedule; the libraries are only re-parsed when a pull brings changes. An invalid value logs an error and uses the default.                                                                                                                                   |
+| `KIDRA_LIBRARY_MODE`            | `server`                                                       | `server`: Kidra keeps its own clone of `KIDRA_LIBRARY_REPO` as a read-only mirror. `standalone`: Kidra uses the git repository at `KIDRA_LIBRARY_PATH` in place and never fetches, resets, cleans or configures it (see [Standalone mode](#standalone-mode)). Any other value stops the start-up. |
+| `KIDRA_LIBRARY_REPO`            | the Gradur_Libraries_Test GitHub repo                          | Server mode: git URL of the KiCad symbol/footprint library repository (ignored in standalone mode): symbol libraries in `symbols/` (`*.kicad_sym` files or KiCad 10 `*.kicad_symdir` directories), footprint libraries in `footprints/*.pretty`.                                                                                                                                                                                                           |
+| `KIDRA_LIBRARY_BRANCH`          | server: repository default branch; standalone: checked-out branch | Server mode: branch to mirror. The clone is a read-only mirror: each pull fetches this branch and hard-resets to it, so force-pushes and branch changes are followed. Dev uses `dev`, test and prod `main`. In standalone mode: the library branch whose last commit exports read (the UI shows the working tree).                                                                               |
+| `KIDRA_LIBRARY_PATH`            | `<data dir>/repositories/project`                              | Where the repository is cloned. Standalone mode: required, the root of the library's git repository (a plain folder or a subdirectory of a repository is refused).                                                                                                                                                                                                                                     |
+| `KIDRA_LIBRARY_PULL_CRON`       | `*/5 * * * *`                                                  | Pull schedule; the libraries are only re-parsed when a pull brings changes. An invalid value logs an error and uses the default. In standalone mode it re-checks the local repository instead of pulling.                                                                                                                                   |
+| `KIDRA_LIBRARY_POLL_INTERVAL`   | `2s`                                                           | Standalone mode: how often the working tree below `symbols/` and `footprints/` is checked for changes (Go duration). An invalid value logs an error and uses the default. |
 | `KIDRA_3DMODEL_DIR`             | `3dmodels`                                                     | Repo-relative directory that `${KIDRA_3DMODEL_DIR}`, `${KICAD*_3DMODEL_DIR}` and `${KIPRJMOD}` in footprint model paths map to (`${KICAD_USER_BASE_DIR}` maps to the repo root).                                                                                                            |
 | `KIDRA_KICAD_STOCK_3DMODEL_DIR` | first existing of `/usr/share/kicad/3dmodels` and others       | KiCad's stock 3D models. Versioned `${KICAD<n>_3DMODEL_DIR}` paths resolve there first and fall back to the repository; files must stay inside the directory (symlinks escaping it are refused). The full image sets `/kicad-3dmodels` (mount point in `compose.yaml`). |
 | `KIDRA_GIT`                     | `git` from `PATH`                                              | git binary for the library sync (clone, fetch, checkout; Git LFS when git-lfs is installed). Both images include git and git-lfs. |
@@ -179,6 +181,28 @@ data directory is PocketBase's `--dir` (`/pb_data` in the images).
 
 Compose itself reads `KIDRA_IMAGE`, `KIDRA_PORT` (host port, default 8090) and
 `KIDRA_TARGET` (for `compose.build.yaml`) from `.env` next to `compose.yaml`.
+
+### Standalone mode
+
+With `KIDRA_LIBRARY_MODE=standalone` Kidra works on a member's own library repository
+instead of a mirror, e.g. a local install next to KiCad:
+
+```sh
+KIDRA_LIBRARY_MODE=standalone KIDRA_LIBRARY_PATH=~/kicad/my-library ./kidra serve
+```
+
+- No remote and no credentials are needed; Kidra never runs fetch, reset, checkout or clean
+  in it and doesn't change its git config. Your uncommitted edits stay as they are.
+- The libraries are parsed from the working tree. Kidra checks the files below `symbols/`
+  and `footprints/` every `KIDRA_LIBRARY_POLL_INTERVAL` (sizes and modification times) and
+  re-parses once they have stopped changing, so saving a library in KiCad shows up within
+  seconds. `POST /api/kidra/library/sync` re-parses right away.
+- Exports to projects (later) read the last commit of `KIDRA_LIBRARY_BRANCH` (default: the
+  branch checked out), so uncommitted library edits are never shared.
+- In Docker, mount the repository and point `KIDRA_LIBRARY_PATH` at the mount, e.g.
+  `-v ~/kicad/my-library:/library -e KIDRA_LIBRARY_MODE=standalone -e KIDRA_LIBRARY_PATH=/library`.
+  The image user (uid 1000) must own the repository, otherwise git refuses it as
+  "dubious ownership".
 
 ### Symbol and footprint previews (optional kicad-cli)
 

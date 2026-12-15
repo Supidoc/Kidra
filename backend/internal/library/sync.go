@@ -87,17 +87,22 @@ func (s *Sync) Run(force bool) bool {
 	defer s.syncing.Store(false)
 
 	logger := s.app.Logger()
+	// In standalone mode Pull only checks the local repository and its working tree.
 	changed, err := s.git.Pull()
 	if err != nil {
-		logger.Warn("library repository pull failed", "error", err)
+		logger.Warn("library repository pull failed", "mode", s.git.Mode(), "error", err)
 		s.pullFailures++
 		if s.pullFailures >= pullFailuresBeforeNotice {
+			title, body := "Library repository cannot be pulled", fmt.Sprintf("The last %d pulls failed: %v", s.pullFailures, err)
+			if s.git.Mode() == gitrepo.ModeStandalone {
+				title, body = "Library repository cannot be read", fmt.Sprintf("The last %d checks of the local library repository failed: %v", s.pullFailures, err)
+			}
 			raise(s.app, notify.Notice{
 				Key:      keyPull,
 				Severity: notify.SeverityError,
 				Source:   notify.SourceLibrary,
-				Title:    "Library repository cannot be pulled",
-				Body:     fmt.Sprintf("The last %d pulls failed: %v", s.pullFailures, err),
+				Title:    title,
+				Body:     body,
 			})
 		}
 	} else {
@@ -108,7 +113,7 @@ func (s *Sync) Run(force bool) bool {
 		return true // not cloned yet (offline?); the cron retries
 	}
 	if changed {
-		logger.Info("library repository updated")
+		logger.Info("library repository updated", "mode", s.git.Mode())
 	}
 	if !changed && !force && s.parsed.Load() {
 		return true
@@ -154,6 +159,36 @@ func (s *Sync) Run(force bool) bool {
 		s.scheduleRender(append(symbolJobs, footprintJobs...))
 	}
 	return true
+}
+
+// Watch polls the standalone working tree every interval until stop is closed and runs
+// the sync when it changed. A change is acted on once the fingerprint has stayed the same
+// for one interval, so an editor saving many files triggers one parse. Run re-checks the
+// fingerprint itself; a run that is skipped because another one is in progress is retried
+// on the next poll.
+func (s *Sync) Watch(interval time.Duration, stop <-chan struct{}) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	previous := ""
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		fingerprint, err := s.git.Fingerprint()
+		if err != nil {
+			previous = ""
+			continue // missing or unreadable repository; the cron's Run reports it
+		}
+		if fingerprint != previous {
+			previous = fingerprint // still changing, or the first poll
+			continue
+		}
+		if s.git.Ready() && !s.git.Seen(fingerprint) {
+			s.Run(false)
+		}
+	}
 }
 
 // scheduleRender hands jobs to the background renderer. If a render run is in
