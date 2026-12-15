@@ -10,15 +10,16 @@ import (
 
 	"kidra/internal/app"
 	"kidra/internal/config"
+	"kidra/internal/modelsync"
 	"kidra/internal/web"
 )
 
 func main() {
 	pb := pocketbase.New()
-	pb.RootCmd.AddCommand(web.NewHealthCommand())
+	pb.RootCmd.AddCommand(web.NewHealthCommand(), modelsync.NewCommand())
 
-	if web.IsHealthCommand(os.Args) {
-		// Run without bootstrapping: the health check must not open (or create) a data dir.
+	if web.IsHealthCommand(os.Args) || modelsync.IsCommand(os.Args) {
+		// Run without bootstrapping: these must not open (or create) a data dir.
 		if err := pb.RootCmd.Execute(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

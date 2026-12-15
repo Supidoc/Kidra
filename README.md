@@ -198,7 +198,36 @@ model directory, see `KIDRA_3DMODEL_DIR` and `KIDRA_KICAD_STOCK_3DMODEL_DIR` abo
 paths), `private:<sha256>.<ext>` (`${KIDRA_PRIVATE_3DMODELS}/<sha256>.<ext>`), `var:<NAME>/<path>`
 (other leading variables) and `abs:<path>`. Backslashes become `/`, `.` and `..` are resolved, and a
 path climbing out of its root never resolves. Only `library:` and `kicad-stock:` paths (and
-`private:` ones, see the private models below) resolve to a file in the preview.
+`private:` ones, see below) resolve to a file in the preview.
+
+### Private 3D models
+
+Licensed models that cannot go into the library repository are stored on the instance as
+attachments (kind `3d-model`, `redistributable` off). In the Footprints view, the cube button
+opens the private models dialog: upload a STEP/STP/WRL file (the server computes its sha256 into
+`contentHash`), copy its path `${KIDRA_PRIVATE_3DMODELS}/<sha256>.<ext>` and paste it into the 3D
+model path in KiCad's footprint editor (Kidra never writes model paths into footprints). The 3D
+preview resolves that path from storage. To see the model in KiCad, set the KiCad path variable
+`KIDRA_PRIVATE_3DMODELS` to a local folder and fill it with the sync client:
+
+```sh
+export KIDRA_URL=https://kidra.example.com KIDRA_TOKEN=<token> KIDRA_PRIVATE_3DMODELS=~/kidra-models
+kidra models sync            # once
+kidra models sync --watch    # keep running, sync every --interval (default 60s)
+```
+
+| Flag / variable                       | What it does                                                                                                                                               |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--url` / `KIDRA_URL`                 | Instance URL (HTTPS).                                                                                                                                      |
+| `--token` / `KIDRA_TOKEN`             | PocketBase auth token of a member. Alternatively `--email`/`--password` (`KIDRA_EMAIL`, `KIDRA_PASSWORD`), which also log in again when the token expires. |
+| `--folder` / `KIDRA_PRIVATE_3DMODELS` | Target folder (the same folder the KiCad variable points at).                                                                                              |
+| `--watch`, `--interval`               | Poll for changes instead of running once.                                                                                                                  |
+
+The sync is one-way and by hash: files already present with the right content are skipped,
+downloads are verified against their sha256 and written atomically (temp file + rename). A
+manifest (`.kidra-models.json`) lists the files the client wrote; only those are removed when a
+model disappears from the server, other files in the folder are never touched. `kidra models`
+does not open a data directory.
 
 ## PocketBase settings
 

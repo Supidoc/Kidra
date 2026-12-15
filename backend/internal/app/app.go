@@ -64,6 +64,7 @@ func Wire(app *pocketbase.PocketBase) {
 	web.RegisterDownloadProxy(app)
 	parts.RegisterHooks(app)
 	notify.Register(app)
+	library.RegisterAttachmentHooks(app)
 	library.RegisterModelRoutes(app, func() *gitrepo.Manager { return gitManager }, modelDir, stockModelDir)
 	library.RegisterSyncRoute(app, func() *library.Sync { return librarySync })
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { RefreshCwIcon } from '@lucide/svelte';
+	import { BoxIcon, RefreshCwIcon } from '@lucide/svelte';
 	import {
 		createColumns,
 		TreeTable,
@@ -14,6 +14,7 @@
 	import { FootprintModelState } from '#lib/data/footprint-model.svelte.ts';
 	import { footprintPreviewUrl, syncLibraries } from '#lib/data/kicad-previews.ts';
 	import { notify } from '#lib/notify.ts';
+	import PrivateModelsDialog from './private-models-dialog.svelte';
 	import { buildLibraryTree, type TreeRow } from '#lib/data/library-tree.ts';
 	import type { FootprintLibrariesRecord, FootprintsRecord } from '#lib/data/pocketbase-types.ts';
 
@@ -84,6 +85,8 @@
 		}
 	}
 
+	let privateModelsOpen = $state(false);
+
 	let toDelete = $state<FootprintsRecord>();
 	let deleteOpen = $state(false);
 </script>
@@ -103,6 +106,13 @@
 {/snippet}
 
 {#snippet toolbarActions()}
+	<Button
+		size="icon-sm"
+		variant="ghost"
+		aria-label="Private 3D models"
+		title="Private 3D models"
+		onclick={() => (privateModelsOpen = true)}><BoxIcon /></Button
+	>
 	<Button
 		size="icon-sm"
 		variant="ghost"
@@ -167,6 +177,8 @@
 		{/if}
 	</PreviewPanel>
 </div>
+
+<PrivateModelsDialog bind:open={privateModelsOpen} />
 
 <ConfirmDeleteDialog
 	bind:open={deleteOpen}
