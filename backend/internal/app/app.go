@@ -44,6 +44,7 @@ const (
 //	                          (default: first existing common install location)
 //	KIDRA_DOWNLOAD_ALLOW_PRIVATE
 //	                          "true" lets the download proxy fetch from private networks
+//	KIDRA_ENVIRONMENT         environment name for /api/kidra/info and the UI badge (dev, test, prod)
 func Wire(app *pocketbase.PocketBase) {
 	registerMigrations(app)
 

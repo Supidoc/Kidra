@@ -145,7 +145,7 @@ CGO_ENABLED=0 go build -tags embedui -trimpath \
 
 On top of PocketBase, `kidra` has `kidra health [--url …] [--timeout …]` (exit code 0/1 for
 `GET /api/health`, used by the container `HEALTHCHECK`) and the public
-`GET /api/kidra/info` (`version`, `commit`, `kicadCli`, `kicadVersion`).
+`GET /api/kidra/info` (`version`, `commit`, `kicadCli`, `kicadVersion`, `environment`).
 
 ## Configuration
 
@@ -172,6 +172,7 @@ data directory is PocketBase's `--dir` (`/pb_data` in the images).
 | `KIDRA_KICAD_STOCK_3DMODEL_DIR` | first existing of `/usr/share/kicad/3dmodels` and others       | KiCad's stock 3D models. Versioned `${KICAD<n>_3DMODEL_DIR}` paths resolve there first and fall back to the repository; files must stay inside the directory (symlinks escaping it are refused). The full image sets `/kicad-3dmodels` (mount point in `compose.yaml`). |
 | `KIDRA_KICAD_CLI`               | `kicad-cli` from `PATH`                                        | kicad-cli binary for symbol/footprint SVG previews. The full image sets `/usr/bin/kicad-cli`.                                                                                                                                                                       |
 | `KIDRA_DOWNLOAD_ALLOW_PRIVATE`  | `false`                                                        | `true` lets the "download from URL" proxy (`/api/datasheet-download`) fetch from loopback/private networks (e.g. an intranet datasheet server). By default those addresses are refused.                                                                            |
+| `KIDRA_ENVIRONMENT`             | unset                                                          | Environment name returned by `/api/kidra/info` and shown as a badge next to the version in the UI (`dev`, `test`); unset or `prod` shows no badge.
 
 Compose itself reads `KIDRA_IMAGE`, `KIDRA_PORT` (host port, default 8090) and
 `KIDRA_TARGET` (for `compose.build.yaml`) from `.env` next to `compose.yaml`.
@@ -294,7 +295,5 @@ Kidra is licensed under the [GNU Affero General Public License v3.0 only](LICENS
 
 AGPL section 13: if you run a modified Kidra and let users interact with it over a
 network, you must offer those users the corresponding source of your modified version.
-Unmodified deployments satisfy this by pointing to the repository above.
-
-TODO: show a visible link to the source (and the running version/commit from
-`/api/kidra/info`) in the UI, e.g. in the sidebar footer or an "About" dialog.
+Unmodified deployments satisfy this by pointing to the repository above. The sidebar shows
+the running version and links to the source of the running commit ("Source code").
