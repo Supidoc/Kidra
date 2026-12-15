@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 
 	"kidra/internal/notify"
@@ -205,7 +206,31 @@ func reportParse(app core.App, report *parseReport, at time.Time) {
 	if notice, ok := changeNotice(report.symbols, report.footprints, at); ok {
 		raise(app, notice)
 	}
+	resolveStaleRenderNotices(app)
 	reportUnavailableParts(app)
+}
+
+// resolveStaleRenderNotices resolves the failed-preview notices of elements that are gone
+// from the library; they are never rendered again, so no success resolves them.
+func resolveStaleRenderNotices(app core.App) {
+	notices, err := app.FindRecordsByFilter(notify.CollectionName, "resolved = '' && key ~ {:prefix}", "", 0, 0,
+		dbx.Params{"prefix": keyRender + "%"})
+	if err != nil {
+		app.Logger().Warn("notify: find render notices failed", "error", err)
+		return
+	}
+	for _, notice := range notices {
+		key := notice.GetString("key")
+		kind, id, found := strings.Cut(strings.TrimPrefix(key, keyRender), ":")
+		if !found || (kind != "symbol" && kind != "footprint") {
+			continue
+		}
+		record, err := app.FindRecordById(kind+"s", id)
+		if err == nil && record.GetBool("available") {
+			continue
+		}
+		resolve(app, key)
+	}
 }
 
 // reportUnavailableParts warns about every part whose symbol or footprint is unavailable and
