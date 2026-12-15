@@ -323,7 +323,8 @@ backend/
                            routes, migrations and background jobs
     config/                env file, EnvOr, build version
     web/                   SPA serving, download proxy, /api/kidra/info, health command
-    kicadapi/              KiCad HTTP library API v1 (/kicad-api/v1)
+    kicadapi/              KiCad HTTP library API v1 (/kicad-api/v1); name = part id, so lib_id is
+                           <nickname>:<part id>; Value field = formatted part value
     kicad/
       sexpr/               KiCad s-expression parser with byte offsets, helpers, render hash
       canon/               canonical symbol/footprint form for change detection

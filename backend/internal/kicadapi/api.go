@@ -15,7 +15,6 @@ import (
 	"kidra/internal/parts"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -75,7 +74,7 @@ type KiCadEndpoint struct {
 }
 
 // Register registers the API v1 endpoints for the KiCad API.
-func Register(app *pocketbase.PocketBase) {
+func Register(app core.App) {
 
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
 
@@ -173,7 +172,7 @@ var partExpandKeys = append([]string{"symbol", "symbol.library", "footprint", "f
 func PartRecordToDto(partRecord *core.Record, app core.App, baseURL string) (PartDto, error) {
 	var partDto PartDto
 	partDto.Id = partRecord.Id
-	partDto.Name = parts.RecordValue(partRecord, app)
+	partDto.Name = partRecord.Id
 	partDto.Description = partRecord.GetString("description")
 	partDto.ExcludeFromBom = partRecord.GetString("excludeFromBom")
 	partDto.ExcludeFromBoard = partRecord.GetString("excludeFromBoard")
