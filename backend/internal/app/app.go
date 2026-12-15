@@ -13,6 +13,7 @@ import (
 	"kidra/internal/kicad/cli"
 	"kidra/internal/kicadapi"
 	"kidra/internal/library"
+	"kidra/internal/library/modelsource"
 	"kidra/internal/notify"
 	"kidra/internal/parts"
 	"kidra/internal/web"
@@ -38,7 +39,7 @@ const (
 //	KIDRA_LIBRARY_BRANCH      branch to mirror (default: the repository's default branch)
 //	KIDRA_LIBRARY_PATH        where it is cloned (default <dataDir>/repositories/project)
 //	KIDRA_LIBRARY_PULL_CRON   pull schedule (default every 5 minutes)
-//	KIDRA_3DMODEL_DIR         repo-relative dir that ${KICAD*_3DMODEL_DIR} maps to
+//	KIDRA_3DMODEL_DIR         repo-relative dir that ${KIDRA_3DMODEL_DIR}, ${KICAD*_3DMODEL_DIR} and ${KIPRJMOD} map to
 //	KIDRA_KICAD_CLI           kicad-cli binary for SVG previews (default: PATH lookup)
 //	KIDRA_GIT                 git binary for the library sync (default: PATH lookup)
 //	KIDRA_KICAD_STOCK_3DMODEL_DIR
@@ -54,7 +55,7 @@ func Wire(app *pocketbase.PocketBase) {
 	repoURL := config.EnvOr("KIDRA_LIBRARY_REPO", defaultLibraryRepo)
 	repoBranch := config.EnvOr("KIDRA_LIBRARY_BRANCH", "")
 	modelDir := config.EnvOr("KIDRA_3DMODEL_DIR", defaultModelDir)
-	stockModelDir := library.FindStockModelDir(config.EnvOr("KIDRA_KICAD_STOCK_3DMODEL_DIR", ""), library.StockModelDirCandidates)
+	stockModelDir := modelsource.FindStockModelDir(config.EnvOr("KIDRA_KICAD_STOCK_3DMODEL_DIR", ""), modelsource.StockModelDirCandidates)
 
 	var librarySync *library.Sync
 	var gitManager *gitrepo.Manager
@@ -63,6 +64,7 @@ func Wire(app *pocketbase.PocketBase) {
 	web.RegisterDownloadProxy(app)
 	parts.RegisterHooks(app)
 	notify.Register(app)
+	library.RegisterAttachmentHooks(app)
 	library.RegisterModelRoutes(app, func() *gitrepo.Manager { return gitManager }, modelDir, stockModelDir)
 	library.RegisterSyncRoute(app, func() *library.Sync { return librarySync })
 

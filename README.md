@@ -170,7 +170,7 @@ data directory is PocketBase's `--dir` (`/pb_data` in the images).
 | `KIDRA_LIBRARY_BRANCH`          | repository default branch                                      | Branch to mirror. The clone is a read-only mirror: each pull fetches this branch and hard-resets to it, so force-pushes and branch changes are followed. Dev uses `dev`, test and prod `main`.                                                                               |
 | `KIDRA_LIBRARY_PATH`            | `<data dir>/repositories/project`                              | Where the repository is cloned.                                                                                                                                                                                                                                     |
 | `KIDRA_LIBRARY_PULL_CRON`       | `*/5 * * * *`                                                  | Pull schedule; the libraries are only re-parsed when a pull brings changes. An invalid value logs an error and uses the default.                                                                                                                                   |
-| `KIDRA_3DMODEL_DIR`             | `3dmodels`                                                     | Repo-relative directory that `${KICAD*_3DMODEL_DIR}` and `${KIPRJMOD}` in footprint model paths map to (`${KICAD_USER_BASE_DIR}` maps to the repo root).                                                                                                            |
+| `KIDRA_3DMODEL_DIR`             | `3dmodels`                                                     | Repo-relative directory that `${KIDRA_3DMODEL_DIR}`, `${KICAD*_3DMODEL_DIR}` and `${KIPRJMOD}` in footprint model paths map to (`${KICAD_USER_BASE_DIR}` maps to the repo root).                                                                                                            |
 | `KIDRA_KICAD_STOCK_3DMODEL_DIR` | first existing of `/usr/share/kicad/3dmodels` and others       | KiCad's stock 3D models. Versioned `${KICAD<n>_3DMODEL_DIR}` paths resolve there first and fall back to the repository; files must stay inside the directory (symlinks escaping it are refused). The full image sets `/kicad-3dmodels` (mount point in `compose.yaml`). |
 | `KIDRA_GIT`                     | `git` from `PATH`                                              | git binary for the library sync (clone, fetch, checkout; Git LFS when git-lfs is installed). Both images include git and git-lfs. |
 | `KIDRA_KICAD_CLI`               | `kicad-cli` from `PATH`                                        | kicad-cli binary for symbol/footprint SVG previews. The full image sets `/usr/bin/kicad-cli`.                                                                                                                                                                       |
@@ -191,7 +191,43 @@ and `padCount` (footprints), which the checks page compares.
 
 Footprint 3D models (`model3d`, the footprint's `(model …)` path) are served by
 `GET /api/footprint-model/{id}` (and `…/info`) from the library repository or KiCad's stock
-model directory, see `KIDRA_3DMODEL_DIR` and `KIDRA_KICAD_STOCK_3DMODEL_DIR` above.
+model directory, see `KIDRA_3DMODEL_DIR` and `KIDRA_KICAD_STOCK_3DMODEL_DIR` above. One resolver
+(`internal/library/modelsource`) maps every model path to a normalised source string:
+`kicad-stock:<path>` (`${KICAD<n>_3DMODEL_DIR}`), `library:<repo-relative path>`
+(`${KIDRA_3DMODEL_DIR}`, `${KICAD_USER_3DMODEL_DIR}`, `${KIPRJMOD}`, `${KICAD_USER_BASE_DIR}`, relative
+paths), `private:<sha256>.<ext>` (`${KIDRA_PRIVATE_3DMODELS}/<sha256>.<ext>`), `var:<NAME>/<path>`
+(other leading variables) and `abs:<path>`. Backslashes become `/`, `.` and `..` are resolved, and a
+path climbing out of its root never resolves. Only `library:` and `kicad-stock:` paths (and
+`private:` ones, see below) resolve to a file in the preview.
+
+### Private 3D models
+
+Licensed models that cannot go into the library repository are stored on the instance as
+attachments (kind `3d-model`, `redistributable` off). In the Footprints view, the cube button
+opens the private models dialog: upload a STEP/STP/WRL file (the server computes its sha256 into
+`contentHash`), copy its path `${KIDRA_PRIVATE_3DMODELS}/<sha256>.<ext>` and paste it into the 3D
+model path in KiCad's footprint editor (Kidra never writes model paths into footprints). The 3D
+preview resolves that path from storage. To see the model in KiCad, set the KiCad path variable
+`KIDRA_PRIVATE_3DMODELS` to a local folder and fill it with the sync client:
+
+```sh
+export KIDRA_URL=https://kidra.example.com KIDRA_TOKEN=<token> KIDRA_PRIVATE_3DMODELS=~/kidra-models
+kidra models sync            # once
+kidra models sync --watch    # keep running, sync every --interval (default 60s)
+```
+
+| Flag / variable                       | What it does                                                                                                                                               |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--url` / `KIDRA_URL`                 | Instance URL (HTTPS).                                                                                                                                      |
+| `--token` / `KIDRA_TOKEN`             | PocketBase auth token of a member. Alternatively `--email`/`--password` (`KIDRA_EMAIL`, `KIDRA_PASSWORD`), which also log in again when the token expires. |
+| `--folder` / `KIDRA_PRIVATE_3DMODELS` | Target folder (the same folder the KiCad variable points at).                                                                                              |
+| `--watch`, `--interval`               | Poll for changes instead of running once.                                                                                                                  |
+
+The sync is one-way and by hash: files already present with the right content are skipped,
+downloads are verified against their sha256 and written atomically (temp file + rename). A
+manifest (`.kidra-models.json`) lists the files the client wrote; only those are removed when a
+model disappears from the server, other files in the folder are never touched. `kidra models`
+does not open a data directory.
 
 ## PocketBase settings
 

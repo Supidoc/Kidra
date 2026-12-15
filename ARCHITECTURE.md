@@ -69,6 +69,7 @@ src/
       parts.ts                     planPartSave / savePart: upload attachments, atomic part save
       attachments.ts               attachment kinds, previewKind, file URL, download via proxy,
                                    upload with progress (XMLHttpRequest)
+      private-models.ts            private 3D models: upload, list, `${KIDRA_PRIVATE_3DMODELS}` path
       kicad-previews.ts            symbol/footprint preview SVG URLs, footprint 3D model info and
                                    download (/api/footprint-model, with the auth header)
       footprint-model.svelte.ts    FootprintModelState: lazy, cancellable 3D model loading with
@@ -329,7 +330,10 @@ backend/
       symlib/              symbol library parser (.kicad_sym, .kicad_symdir)
       fplib/               footprint library parser (.pretty)
       cli/                 kicad-cli lookup and SVG renderer
-    library/               library sync into the database, sync route, 3D model route
+    library/               library sync into the database, sync route, 3D model route,
+                           attachment contentHash hook (private models)
+      modelsource/         3D model path resolver: model path -> source string and file
+    modelsync/             `kidra models sync`: private 3D model sync client
     gitrepo/               clone/pull of the library repository (git CLI)
     parts/                 part hooks (server-owned version, see version.go) and the KiCad value formatter
     notify/                message center: Raise/Resolve/ResolveMissing, read routes, cleanup cron

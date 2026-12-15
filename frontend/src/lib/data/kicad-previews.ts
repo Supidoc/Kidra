@@ -29,6 +29,8 @@ export type FootprintModelInfo = {
 	/** File name of the model found on disk (only when `exists`). */
 	filename?: string;
 	format?: 'step' | 'wrl' | 'other';
+	/** Normalised model source, e.g. `library:3dmodels/a.step` or `private:<hash>.step`. */
+	source?: string;
 };
 
 function authHeaders(): HeadersInit {
