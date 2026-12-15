@@ -1,16 +1,13 @@
-// Package gitrepo owns the clone of the KiCad library repository.
+// Package gitrepo owns the clone of the KiCad library repository. All git access goes
+// through the git command-line tool (see Git).
 package gitrepo
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
-
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
 )
 
 // Manager owns the clone of the KiCad library repository.
@@ -21,25 +18,32 @@ import (
 // tracks "dev", prod tracks "main"). An empty branch means the branch that is
 // checked out, i.e. the remote's default branch after the first clone.
 //
+// When git-lfs is installed, the clone is set up for Git LFS, so LFS files are checked
+// out with their content; without it they stay pointer files.
+//
 // The repository may not exist yet (e.g. no network at start-up); Pull() then
 // retries the clone. mu is a RWMutex: Pull/clone take the write lock, readers
 // (parsers, renderer, 3D model route) take short read locks.
 type Manager struct {
 	mu       sync.RWMutex
-	repo     *git.Repository
+	git      *Git
+	gitErr   error // why git can't be used; reported by every Pull
+	ready    bool
 	repoURL  string
 	repoPath string
 	branch   string
 }
 
 // New creates a manager without touching the network. branch may be
-// empty to follow the remote's default branch.
+// empty to follow the remote's default branch. A missing git binary is not an
+// error here: Pull reports it, so the server still starts.
 func New(gitRepoURL string, gitRepoPath string, branch string) (*Manager, error) {
 	absPath, err := filepath.Abs(gitRepoPath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve repository path: %w", err)
 	}
-	return &Manager{repoURL: gitRepoURL, repoPath: absPath, branch: branch}, nil
+	git, gitErr := LookupGit()
+	return &Manager{git: git, gitErr: gitErr, repoURL: gitRepoURL, repoPath: absPath, branch: branch}, nil
 }
 
 // RepoPath returns the absolute on-disk path of the worktree.
@@ -58,41 +62,73 @@ func (manager *Manager) RUnlock() { manager.mu.RUnlock() }
 func (manager *Manager) Ready() bool {
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
-	return manager.repo != nil
+	return manager.ready
+}
+
+// lfsConfig is what `git lfs install --local` writes; set per repository, so the
+// container's user needs no global git configuration.
+var lfsConfig = [][2]string{
+	{"filter.lfs.clean", "git-lfs clean -- %f"},
+	{"filter.lfs.smudge", "git-lfs smudge -- %f"},
+	{"filter.lfs.process", "git-lfs filter-process"},
+	{"filter.lfs.required", "true"},
+}
+
+// isRepoRoot reports whether repoPath is the top level of a git worktree. A directory
+// inside another repository (e.g. a data dir inside a source checkout) is not.
+func (manager *Manager) isRepoRoot(ctx context.Context) bool {
+	if _, err := os.Stat(filepath.Join(manager.repoPath, ".git")); err != nil {
+		return false
+	}
+	top, err := manager.git.run(ctx, manager.repoPath, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false
+	}
+	want, err1 := filepath.EvalSymlinks(manager.repoPath)
+	got, err2 := filepath.EvalSymlinks(top)
+	return err1 == nil && err2 == nil && want == got
 }
 
 // ensureLocked opens the repository or clones it. It returns true when a clone
 // happened. The caller must hold the write lock.
-func (manager *Manager) ensureLocked() (bool, error) {
-	if manager.repo != nil {
+func (manager *Manager) ensureLocked(ctx context.Context) (bool, error) {
+	if manager.ready {
 		return false, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(manager.repoPath), 0o755); err != nil {
 		return false, fmt.Errorf("create repository parent directory: %w", err)
 	}
+	lfs := manager.git.HasLFS(ctx)
 
-	repo, err := git.PlainOpen(manager.repoPath)
-	if err == nil {
-		if err := syncOriginURL(repo, manager.repoURL); err != nil {
+	if manager.isRepoRoot(ctx) {
+		if err := manager.syncOriginURL(ctx); err != nil {
 			return false, err
 		}
-		manager.repo = repo
+		if lfs {
+			for _, entry := range lfsConfig {
+				if _, err := manager.git.run(ctx, manager.repoPath, "config", "--local", entry[0], entry[1]); err != nil {
+					return false, fmt.Errorf("set up Git LFS: %w", err)
+				}
+			}
+		}
+		manager.ready = true
 		return false, nil
-	}
-	if !errors.Is(err, git.ErrRepositoryNotExists) {
-		return false, fmt.Errorf("open repository %s: %w", manager.repoPath, err)
 	}
 
 	_, statErr := os.Stat(manager.repoPath)
 	existedBefore := statErr == nil
 
-	options := &git.CloneOptions{URL: manager.repoURL}
+	args := []string{"clone", "--no-tags", "--quiet"}
 	if manager.branch != "" {
-		options.ReferenceName = plumbing.NewBranchReferenceName(manager.branch)
-		options.SingleBranch = true
+		args = append(args, "--branch", manager.branch, "--single-branch")
 	}
-	repo, err = git.PlainClone(manager.repoPath, false, options)
-	if err != nil {
+	if lfs {
+		for _, entry := range lfsConfig {
+			args = append(args, "--config", entry[0]+"="+entry[1])
+		}
+	}
+	args = append(args, "--", manager.repoURL, manager.repoPath)
+	if _, err := manager.git.run(ctx, filepath.Dir(manager.repoPath), args...); err != nil {
 		// Don't leave a half-cloned directory behind so the next attempt clones
 		// again, but never delete a directory that existed before.
 		if !existedBefore {
@@ -100,49 +136,46 @@ func (manager *Manager) ensureLocked() (bool, error) {
 		}
 		return false, fmt.Errorf("clone repository %s (branch %q): %w", manager.repoURL, manager.branch, err)
 	}
-	manager.repo = repo
+	manager.ready = true
 	return true, nil
 }
 
-// syncOriginURL points the existing clone's origin at url, so changing
+// syncOriginURL points the existing clone's origin at the configured URL, so changing
 // KIDRA_LIBRARY_REPO takes effect on an existing clone. The next Pull() force-fetches
 // the branch from the new URL and hard-resets the worktree to it.
-func syncOriginURL(repo *git.Repository, url string) error {
-	if url == "" {
+func (manager *Manager) syncOriginURL(ctx context.Context) error {
+	if manager.repoURL == "" {
 		return nil
 	}
-	remote, err := repo.Remote("origin")
-	if err == nil {
-		urls := remote.Config().URLs
-		if len(urls) == 1 && urls[0] == url {
-			return nil
-		}
-		if err := repo.DeleteRemote("origin"); err != nil {
-			return fmt.Errorf("remove old origin: %w", err)
-		}
-	} else if !errors.Is(err, git.ErrRemoteNotFound) {
-		return fmt.Errorf("read origin: %w", err)
+	current, err := manager.git.run(ctx, manager.repoPath, "remote", "get-url", "origin")
+	switch {
+	case err == nil && current == manager.repoURL:
+		return nil
+	case err == nil:
+		_, err = manager.git.run(ctx, manager.repoPath, "remote", "set-url", "origin", manager.repoURL)
+	case exitCode(err) == 2: // no such remote
+		_, err = manager.git.run(ctx, manager.repoPath, "remote", "add", "origin", manager.repoURL)
 	}
-	if _, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{url}}); err != nil {
-		return fmt.Errorf("set origin to %s: %w", url, err)
+	if err != nil {
+		return fmt.Errorf("set origin to %s: %w", manager.repoURL, err)
 	}
 	return nil
 }
 
 // targetBranchLocked returns the branch to mirror: the configured one, or the
 // branch currently checked out.
-func (manager *Manager) targetBranchLocked() (string, error) {
+func (manager *Manager) targetBranchLocked(ctx context.Context) (string, error) {
 	if manager.branch != "" {
 		return manager.branch, nil
 	}
-	head, err := manager.repo.Head()
+	branch, err := manager.git.run(ctx, manager.repoPath, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
+		if exitCode(err) == 1 {
+			return "", fmt.Errorf("HEAD of %s is detached; set KIDRA_LIBRARY_BRANCH", manager.repoPath)
+		}
 		return "", fmt.Errorf("read HEAD: %w", err)
 	}
-	if !head.Name().IsBranch() {
-		return "", fmt.Errorf("HEAD of %s is detached; set KIDRA_LIBRARY_BRANCH", manager.repoPath)
-	}
-	return head.Name().Short(), nil
+	return branch, nil
 }
 
 // Pull clones the repository if needed, then fetches the target branch and resets
@@ -150,10 +183,14 @@ func (manager *Manager) targetBranchLocked() (string, error) {
 // commits, force-push or a different branch). Even when the fetch fails (offline),
 // an existing clone stays usable: check Ready().
 func (manager *Manager) Pull() (bool, error) {
+	if manager.gitErr != nil {
+		return false, manager.gitErr
+	}
 	manager.mu.Lock()
 	defer manager.mu.Unlock()
+	ctx := context.Background()
 
-	cloned, err := manager.ensureLocked()
+	cloned, err := manager.ensureLocked(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -161,48 +198,34 @@ func (manager *Manager) Pull() (bool, error) {
 		return true, nil
 	}
 
-	branch, err := manager.targetBranchLocked()
+	branch, err := manager.targetBranchLocked(ctx)
 	if err != nil {
 		return false, err
 	}
-	localRef := plumbing.NewBranchReferenceName(branch)
-	remoteRef := plumbing.NewRemoteReferenceName("origin", branch)
+	localRef := "refs/heads/" + branch
+	remoteRef := "refs/remotes/origin/" + branch
 
-	err = manager.repo.Fetch(&git.FetchOptions{
-		RemoteName: "origin",
-		RefSpecs:   []config.RefSpec{config.RefSpec(fmt.Sprintf("+%s:%s", localRef, remoteRef))},
-		Force:      true,
-	})
-	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+	if _, err := manager.git.run(ctx, manager.repoPath, "fetch", "--quiet", "--force", "--no-tags", "origin", "+"+localRef+":"+remoteRef); err != nil {
 		return false, fmt.Errorf("fetch branch %q of %s: %w", branch, manager.repoURL, err)
 	}
-
-	remote, err := manager.repo.Reference(remoteRef, true)
+	remote, err := manager.git.run(ctx, manager.repoPath, "rev-parse", "--verify", "--quiet", remoteRef+"^{commit}")
 	if err != nil {
 		return false, fmt.Errorf("branch %q not found on %s: %w", branch, manager.repoURL, err)
 	}
 
-	head, err := manager.repo.Head()
-	if err == nil && head.Name() == localRef && head.Hash() == remote.Hash() {
+	headRef, refErr := manager.git.run(ctx, manager.repoPath, "symbolic-ref", "--quiet", "HEAD")
+	head, headErr := manager.git.run(ctx, manager.repoPath, "rev-parse", "--verify", "--quiet", "HEAD")
+	if refErr == nil && headErr == nil && headRef == localRef && head == remote {
 		return false, nil
-	}
-
-	worktree, err := manager.repo.Worktree()
-	if err != nil {
-		return false, fmt.Errorf("get repository worktree: %w", err)
 	}
 
 	// Point the local branch at the remote commit, check it out and discard
 	// anything else in the worktree: the clone is a read-only mirror.
-	if err := manager.repo.Storer.SetReference(plumbing.NewHashReference(localRef, remote.Hash())); err != nil {
-		return false, fmt.Errorf("update branch %q: %w", branch, err)
-	}
-	if err := worktree.Checkout(&git.CheckoutOptions{Branch: localRef, Force: true}); err != nil {
+	if _, err := manager.git.run(ctx, manager.repoPath, "checkout", "--quiet", "--force", "-B", branch, remote); err != nil {
 		return false, fmt.Errorf("checkout branch %q: %w", branch, err)
 	}
-	if err := worktree.Reset(&git.ResetOptions{Commit: remote.Hash(), Mode: git.HardReset}); err != nil {
-		return false, fmt.Errorf("reset to origin/%s: %w", branch, err)
+	if _, err := manager.git.run(ctx, manager.repoPath, "clean", "-ffdq"); err != nil {
+		return false, fmt.Errorf("clean worktree: %w", err)
 	}
-
 	return true, nil
 }

@@ -115,7 +115,7 @@ Every variant contains the same binary, with the SPA embedded (`-tags embedui`),
 - **Docker images on GHCR** (`ghcr.io/<owner>/kidra`), built by CI:
   - `full` (default): based on the official `kicad/kicad` image, includes kicad-cli.
     Tags `:vX.Y.Z`, `:X.Y`, `:latest` (releases), `:prod` (what prod runs), `:test` (main), `:dev` (develop) and `:sha-<7>`.
-  - `slim`: distroless, no kicad-cli (no SVG previews). Same tags with a `-slim` suffix.
+  - `slim`: Alpine with git and git-lfs, no kicad-cli (no SVG previews). Same tags with a `-slim` suffix.
   - Both run as uid 1000, keep their data in `/pb_data` and listen on 8090.
 - **Compose quick start:**
 
@@ -132,7 +132,8 @@ Every variant contains the same binary, with the SPA embedded (`-tags embedui`),
 - **Native archives** on GitHub Releases: `kidra_<version>_linux_amd64.tar.gz`,
   `…_linux_arm64.tar.gz` and `…_windows_amd64.zip`. Each contains `kidra[.exe]`,
   `pb_migrations/` (keep it next to the binary), this README, `kidra.service` and
-  `windows.md`. kicad-cli is optional: install KiCad and set `KIDRA_KICAD_CLI` if it is not
+  `windows.md`. They need git on `PATH` (or `KIDRA_GIT`), plus git-lfs for libraries that use
+  Git LFS. kicad-cli is optional: install KiCad and set `KIDRA_KICAD_CLI` if it is not
   on `PATH`. See `deploy/native/` and [deploy/README.md](deploy/README.md).
 
 Building a binary by hand:
@@ -171,6 +172,7 @@ data directory is PocketBase's `--dir` (`/pb_data` in the images).
 | `KIDRA_LIBRARY_PULL_CRON`       | `*/5 * * * *`                                                  | Pull schedule; the libraries are only re-parsed when a pull brings changes. An invalid value logs an error and uses the default.                                                                                                                                   |
 | `KIDRA_3DMODEL_DIR`             | `3dmodels`                                                     | Repo-relative directory that `${KICAD*_3DMODEL_DIR}` and `${KIPRJMOD}` in footprint model paths map to (`${KICAD_USER_BASE_DIR}` maps to the repo root).                                                                                                            |
 | `KIDRA_KICAD_STOCK_3DMODEL_DIR` | first existing of `/usr/share/kicad/3dmodels` and others       | KiCad's stock 3D models. Versioned `${KICAD<n>_3DMODEL_DIR}` paths resolve there first and fall back to the repository; files must stay inside the directory (symlinks escaping it are refused). The full image sets `/kicad-3dmodels` (mount point in `compose.yaml`). |
+| `KIDRA_GIT`                     | `git` from `PATH`                                              | git binary for the library sync (clone, fetch, checkout; Git LFS when git-lfs is installed). Both images include git and git-lfs. |
 | `KIDRA_KICAD_CLI`               | `kicad-cli` from `PATH`                                        | kicad-cli binary for symbol/footprint SVG previews. The full image sets `/usr/bin/kicad-cli`.                                                                                                                                                                       |
 | `KIDRA_DOWNLOAD_ALLOW_PRIVATE`  | `false`                                                        | `true` lets the "download from URL" proxy (`/api/datasheet-download`) fetch from loopback/private networks (e.g. an intranet datasheet server). By default those addresses are refused.                                                                            |
 | `KIDRA_ENVIRONMENT`             | unset                                                          | Environment name returned by `/api/kidra/info` and shown as a badge next to the version in the UI (`dev`, `test`); unset or `prod` shows no badge.
