@@ -221,7 +221,7 @@ export class PartFormState {
 			status: this.status,
 			excludeFromBoard: this.excludeFromBoard,
 			excludeFromBom: this.excludeFromBom,
-			version: part ? part.version + 1 : 1,
+			version: part?.version ?? 1, // informational; the server sets it
 			created: part?.created ?? now,
 			updated: now
 		};

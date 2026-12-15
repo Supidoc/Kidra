@@ -187,11 +187,12 @@ export function planPartSave(input: SavePartInput, newId: () => string = newReco
 	}
 
 	const { id } = input.part;
-	// PocketBase sets the system fields itself.
+	// PocketBase sets the system fields itself, and the server owns the version.
 	const fields: Body = { ...input.part };
 	delete fields.id;
 	delete fields.created;
 	delete fields.updated;
+	delete fields.version;
 	const partBody = withNulls({
 		...fields,
 		ratings: ratingIds,
