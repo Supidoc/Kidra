@@ -103,7 +103,8 @@ func Wire(app *pocketbase.PocketBase) {
 			return err
 		}
 		gitManager = manager
-		librarySync = library.NewSync(app, manager, cli.NewRenderer(app.Logger()))
+		librarySync = library.NewSync(app, manager, cli.NewRenderer(app.Logger()), modelsource.Resolver{ModelDir: modelDir, StockDir: stockModelDir})
+		librarySync.BindPrivateModelChecks()
 		if mode == gitrepo.ModeStandalone {
 			app.Logger().Info("library repository", "mode", mode, "branch", repoBranch, "path", manager.RepoPath(), "3dModelDir", modelDir, "stock3dModelDir", stockModelDir)
 		} else {
