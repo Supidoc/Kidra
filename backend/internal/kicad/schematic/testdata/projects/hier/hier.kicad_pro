@@ -1,0 +1,20 @@
+{
+  "meta": {
+    "filename": "hier.kicad_pro",
+    "version": 3
+  },
+  "sheets": [
+    [
+      "0320093a-d643-4022-871f-55408d84c2dc",
+      "Root"
+    ],
+    [
+      "3f18432b-ff2d-4785-a05d-08c3e5dd6b16",
+      "Channel A"
+    ],
+    [
+      "6c619763-b33e-4be2-86ae-f11bea335faf",
+      "Channel B"
+    ]
+  ]
+}
