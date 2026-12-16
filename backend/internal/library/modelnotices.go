@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -55,7 +56,8 @@ func checkModel(app core.App, resolver modelsource.Resolver, repoRoot string, mo
 				fmt.Sprintf("%q refers to a private model that was never uploaded or was deleted. Upload the model file again.", model3d)}, false
 		}
 		return modelProblem{}, false
-	case resolved.Kind == modelsource.KindKicadStock && err != nil && resolver.StockDir == "":
+	case resolved.Kind == modelsource.KindKicadStock && resolver.StockDir == "":
+		// Without stock models it is unknown whether the file is one of them.
 		return modelProblem{}, true
 	case err != nil:
 		where := "in the library repository"
@@ -63,11 +65,26 @@ func checkModel(app core.App, resolver modelsource.Resolver, repoRoot string, mo
 			where = "in KiCad's stock models (" + resolver.StockDir + ") or the library repository"
 		}
 		return modelProblem{"3D model file missing", fmt.Sprintf("%q: no file %s.", model3d, where)}, false
+	case resolved.Kind == modelsource.KindKicadStock && !insideDir(resolver.StockDir, resolved.File):
+		// A project treats every ${KICAD<n>_3DMODEL_DIR} path as a stock model and doesn't
+		// copy it, so a model that only the library repository has would be missing there.
+		return modelProblem{"3D model is not a KiCad stock model",
+			fmt.Sprintf("%q uses KiCad's stock model variable, but the file is only in the library repository. Projects treat it as a stock model and don't share it, so other members won't get it. Use ${KIDRA_3DMODEL_DIR}/%s instead.", model3d, resolved.Path)}, false
 	case isLFSPointer(resolved.File):
 		return modelProblem{"3D model is an unfetched Git LFS file",
 			fmt.Sprintf("%q is a Git LFS pointer, not the model. Install git-lfs where Kidra runs, or check that the LFS object was pushed.", model3d)}, false
 	}
 	return modelProblem{}, false
+}
+
+// insideDir reports whether file (already resolved, symlinks included) lies below dir.
+func insideDir(dir string, file string) bool {
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	relative, err := filepath.Rel(root, file)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) && !filepath.IsAbs(relative)
 }
 
 // isLFSPointer reports whether file is a Git LFS pointer (they are well below 1 KiB).
