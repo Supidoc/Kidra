@@ -36,9 +36,6 @@ type Options struct {
 	Library library.LibraryReader
 	// Resolver normalises 3D model paths (its ModelDir is KIDRA_3DMODEL_DIR).
 	Resolver modelsource.Resolver
-	// LibraryRoot is the repository's working tree, used only to tell a stock model path
-	// whose file is in the repository (dataform.ModelSource); "" skips that check.
-	LibraryRoot string
 }
 
 // ExpandKeys are the relations DataForm expands on the part record.
@@ -60,16 +57,16 @@ func Version(app core.App, part *core.Record, options Options) (string, error) {
 // DataForm builds the own data form of a part record. It expands ExpandKeys on the record.
 //
 //   - kidra: master data by name; numeric values as the SI value (the stored value times
-//     its unit's factor) with the name of the unit set's base unit (factor 1), so the
-//     unit picked for display doesn't count; tags, ratings and distributors from their
+//     its unit's factor) with the name of the unit set's base unit (numericValue), so
+//     the unit picked for display doesn't count; tags, ratings and distributors from their
 //     relations; Kidra.FootprintName is the footprint's name (it is in no hash).
 //   - symbol: canonical hash of the symbol read through Options.Library, flattened.
 //   - footprint: canonical hash of the footprint, or "" without one; each (model …) of
 //     the footprint becomes a 3d-model file with ref "path:<source>", the model file is
 //     never read.
-//   - attachments (the datasheet relation and the attachments list): datasheet, image,
-//     3d-model (an instance-stored private model) and other roles; ref "sha256:" + the
-//     content hash, or "url:" + the URL for an attachment without a file.
+//   - attachments (the datasheet relation and the attachments list), roles as in
+//     attachmentsOf; ref "sha256:" + the content hash, or "url:" + the URL for an
+//     attachment without a file.
 func DataForm(app core.App, part *core.Record, options Options) (dataform.DataForm, error) {
 	if failed := app.ExpandRecord(part, ExpandKeys, nil); len(failed) > 0 {
 		var errs []error
@@ -165,28 +162,30 @@ func kidraOf(app core.App, part *core.Record) (partfile.Kidra, error) {
 	return kidra, nil
 }
 
-// numericValue returns {si, unit}: the stored value times its unit's factor, and the
-// name of the unit set's base unit (factor 1). Without a base unit the stored value and
-// the part's own unit name are used as they are; without a unit, the stored value and "".
+// numericValue returns {si, unit}: si is the stored value times its unit's factor; unit
+// is the name of the unit set's base unit (factor 1), else the unit set's name, else the
+// unit's own name. Without a unit: the stored value and "".
 func numericValue(app core.App, part *core.Record) (partfile.Value, error) {
 	stored := part.GetFloat("valueSi")
 	unit := part.ExpandedOne("unit")
 	if unit == nil {
 		return partfile.NumericValue(stored, ""), nil
 	}
-	var bases []*core.Record
-	if unitSet := unit.GetString("unitSet"); unitSet != "" {
-		var err error
-		bases, err = app.FindRecordsByFilter("units", "unitSet = {:unitSet} && factor = 1", "name", 0, 0,
-			dbx.Params{"unitSet": unitSet})
+	si := roundSignificant(stored * unit.GetFloat("factor"))
+	name := unit.GetString("name")
+	if unitSetID := unit.GetString("unitSet"); unitSetID != "" {
+		bases, err := app.FindRecordsByFilter("units", "unitSet = {:unitSet} && factor = 1", "name", 0, 0,
+			dbx.Params{"unitSet": unitSetID})
 		if err != nil {
 			return partfile.Value{}, fmt.Errorf("base unit: %w", err)
 		}
+		if len(bases) > 0 {
+			name = bases[0].GetString("name")
+		} else if unitSet, err := app.FindRecordById("unitSets", unitSetID); err == nil && unitSet.GetString("name") != "" {
+			name = unitSet.GetString("name")
+		}
 	}
-	if len(bases) == 0 {
-		return partfile.NumericValue(stored, unit.GetString("name")), nil
-	}
-	return partfile.NumericValue(roundSignificant(stored*unit.GetFloat("factor")), bases[0].GetString("name")), nil
+	return partfile.NumericValue(si, name), nil
 }
 
 // roundSignificant rounds to 15 significant digits, so a scaled value like 4.7 × 1000
@@ -224,7 +223,7 @@ func footprintOf(app core.App, footprint *core.Record, options Options) (string,
 	var models []dataform.FileRef
 	for _, model := range sexpr.Children(root, "model") {
 		modelPath := sexpr.Arg(model, 1)
-		source, err := dataform.ModelSource(options.Resolver, modelPath, options.LibraryRoot)
+		source, err := dataform.ModelSource(options.Resolver, modelPath)
 		if err != nil {
 			return "", nil, fmt.Errorf("footprint %s:%s: model %q: %w", libraryName, name, modelPath, err)
 		}
@@ -263,22 +262,24 @@ func modelRedistributable(app core.App, source string) (bool, error) {
 	}
 }
 
-// roleOfKind maps an attachment kind to its files[] role.
+// roleOfKind maps an attachment kind of the attachments list to its files[] role. A
+// part has at most one datasheet (role datasheet): its datasheet relation, which fills
+// the Datasheet and Datasheet URL fields. Other attachments of kind datasheet are
+// role other, like reference-manual, app-note and other.
 func roleOfKind(kind string) string {
 	switch kind {
-	case "datasheet":
-		return partfile.RoleDatasheet
 	case "image":
 		return partfile.RoleImage
 	case "3d-model":
 		return partfile.Role3DModel
-	default: // reference-manual, app-note, other
+	default: // datasheet, reference-manual, app-note, other
 		return partfile.RoleOther
 	}
 }
 
-// attachmentsOf returns the files of the datasheet relation (always role datasheet) and
-// of the attachments list; an attachment in both counts once.
+// attachmentsOf returns the files of the datasheet relation (the one role datasheet
+// entry) and of the attachments list (roleOfKind); an attachment in both counts once,
+// as the datasheet.
 func attachmentsOf(app core.App, part *core.Record) ([]dataform.FileRef, error) {
 	var files []dataform.FileRef
 	seen := map[string]bool{}
@@ -308,12 +309,13 @@ func attachmentsOf(app core.App, part *core.Record) ([]dataform.FileRef, error) 
 }
 
 // attachmentFile returns the data form entry of one attachment; ok is false for an
-// attachment with neither file nor URL.
+// attachment with neither file nor URL, and for a 3D model without a file (a 3D model is
+// always a file; the exporter skips URL-only models too).
 func attachmentFile(app core.App, record *core.Record, role string) (dataform.FileRef, bool, error) {
 	sourceURL := strings.TrimSpace(record.GetString("url"))
 	fileName := record.GetString("file")
 	if fileName == "" {
-		if sourceURL == "" {
+		if sourceURL == "" || role == partfile.Role3DModel {
 			return dataform.FileRef{}, false, nil
 		}
 		return dataform.FileRef{Role: role, Ref: dataform.RefURL + sourceURL, SourceURL: sourceURL}, true, nil

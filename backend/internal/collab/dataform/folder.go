@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -54,7 +52,7 @@ func FromPart(p partfile.Part, dir string) (DataForm, error) {
 		form.Files = append(form.Files, FileRefOf(file))
 	}
 
-	symbol, err := readLimited(filepath.Join(dir, partfile.SymbolFileName), partfile.MaxSymbolSize)
+	symbol, err := partfile.ReadRegular(filepath.Join(dir, partfile.SymbolFileName), partfile.MaxSymbolSize)
 	if err != nil {
 		return DataForm{}, &SymbolError{err}
 	}
@@ -64,7 +62,7 @@ func FromPart(p partfile.Part, dir string) (DataForm, error) {
 	}
 	form.Symbol = symbolForm.Hash
 
-	footprint, err := readLimited(filepath.Join(dir, partfile.FootprintFileName), partfile.MaxFootprintSize)
+	footprint, err := partfile.ReadRegular(filepath.Join(dir, partfile.FootprintFileName), partfile.MaxFootprintSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -77,22 +75,6 @@ func FromPart(p partfile.Part, dir string) (DataForm, error) {
 		form.Footprint = footprintForm.Hash
 	}
 	return form, nil
-}
-
-func readLimited(name string, limit int64) ([]byte, error) {
-	file, err := os.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	content, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(content)) > limit {
-		return nil, fmt.Errorf("larger than %d bytes", limit)
-	}
-	return content, nil
 }
 
 // Read reads a part folder and runs every check: partfile's (Read), then Validate's.
@@ -121,14 +103,23 @@ func Validate(p partfile.Part, dir string) []partfile.Problem {
 		problems = append(problems, partfile.Problem{Code: code, Path: path, Message: fmt.Sprintf(format, args...)})
 	}
 
+	// A symbol or footprint file partfile already reported (missing, not a regular file,
+	// too large) is not read.
+	for _, problem := range problems {
+		if problem.Path == partfile.SymbolFileName || problem.Path == partfile.FootprintFileName {
+			if display := DisplayHash(p); display != p.Hash.Display {
+				add(partfile.CodeDisplayHashMismatch, "hash.display", "stored %s, recomputed %s", p.Hash.Display, display)
+			}
+			return problems
+		}
+	}
+
 	form, err := FromPart(p, dir)
 	var symbolErr *SymbolError
 	var footprintErr *FootprintError
 	switch {
 	case errors.As(err, &symbolErr):
-		if !errors.Is(err, fs.ErrNotExist) { // a missing file is reported by partfile
-			add(partfile.CodeBadSymbol, partfile.SymbolFileName, "%v", symbolErr.Err)
-		}
+		add(partfile.CodeBadSymbol, partfile.SymbolFileName, "%v", symbolErr.Err)
 	case errors.As(err, &footprintErr):
 		add(partfile.CodeBadFootprint, partfile.FootprintFileName, "%v", footprintErr.Err)
 	case err != nil:
@@ -154,7 +145,7 @@ func Validate(p partfile.Part, dir string) []partfile.Problem {
 
 // ExpectedFields returns the fields the field builder derives from the part: kidra.*,
 // the Footprint field when the folder has a footprint, and the Datasheet fields from the
-// first datasheet in files[] order (a stored file as ${KIPRJMOD}/.kidra/files/…, a
+// part's datasheet (a part has at most one files[] entry of role datasheet: a stored file as ${KIPRJMOD}/.kidra/files/…, a
 // URL-only one as its URL). The Value text is taken from the stored Value field; the
 // visibilities are the builder's defaults.
 func ExpectedFields(p partfile.Part, hasFootprint bool) parts.Fields {
@@ -185,8 +176,9 @@ func ExpectedFields(p partfile.Part, hasFootprint bool) parts.Fields {
 	return parts.BuildFields(in)
 }
 
-// DatasheetFields returns the Datasheet and Datasheet URL field values for the first
-// datasheet in files[] order (partfile.CompareFiles), or "" when there is none.
+// DatasheetFields returns the Datasheet and Datasheet URL field values of the part's one
+// datasheet entry (the first in files[] order if Validate wasn't run), or "" when there
+// is none.
 func DatasheetFields(files []partfile.File) (datasheet, datasheetURL string) {
 	sorted := slices.Clone(files)
 	slices.SortStableFunc(sorted, partfile.CompareFiles)

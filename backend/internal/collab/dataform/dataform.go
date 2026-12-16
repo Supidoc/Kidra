@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/text/unicode/norm"
-
 	"kidra/internal/collab/canonjson"
 	"kidra/internal/collab/partfile"
 )
@@ -86,9 +84,10 @@ func SourceExt(source string) string {
 	return strings.ToLower(strings.TrimPrefix(path.Ext(source), "."))
 }
 
-// text normalises a string of the forms: NFC, surrounding whitespace removed.
+// text normalises a string of the forms: NFC, CRLF and CR as LF, surrounding whitespace
+// removed.
 func text(s string) string {
-	return strings.TrimSpace(norm.NFC.String(strings.TrimSpace(s)))
+	return strings.TrimSpace(partfile.NormaliseText(strings.TrimSpace(s)))
 }
 
 // Canonical returns the canonical JSON of the data form after normalisation: every key

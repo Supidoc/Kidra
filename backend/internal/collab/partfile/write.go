@@ -10,7 +10,8 @@ import (
 	"kidra/internal/collab/canonjson"
 )
 
-// Marshal writes part.json by the writing rules: UTF-8 in NFC, LF line endings, 2-space
+// Marshal writes part.json by the writing rules: UTF-8 in NFC, LF line endings (also inside strings: CRLF
+// and CR become LF), 2-space
 // indentation, keys in the schema's order, one key per line except inside files[] and
 // kicad.fields[] entries (one line each), lists of strings one item per line, sorted
 // lists (SortLists), a trailing newline. Strings use canonical JSON escaping and the
@@ -171,9 +172,18 @@ func (w *writer) stringList(key string, values []string) {
 	w.list(key, len(values), func(i int) { w.item(str(values[i])) })
 }
 
-// normalisedCopy returns a deep copy of p with every string in NFC.
+// NormaliseText returns s in NFC with CRLF and lone CR turned into LF. Marshal writes
+// every string this way and the data form normalises with it too, so both agree.
+func NormaliseText(s string) string {
+	if strings.Contains(s, "\r") {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
+	}
+	return norm.NFC.String(s)
+}
+
+// normalisedCopy returns a deep copy of p with every string normalised (NormaliseText).
 func normalisedCopy(p Part) Part {
-	nfc := norm.NFC.String
+	nfc := NormaliseText
 	nfcAll := func(values []string) []string {
 		out := slices.Clone(values)
 		for i := range out {

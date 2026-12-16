@@ -26,9 +26,11 @@ var (
 func IsUUIDv4(s string) bool { return uuidV4Pattern.MatchString(s) }
 
 // Validate checks a parsed part against the format 1 rules that need no other package:
-// ids, names, files[] entries, value, field names, hash string syntax and control
-// characters. With a non-empty dir it also checks the folder: its name equals the id,
-// symbol.kicad_sym exists, and the size limits hold. Unknown keys are found by Decode.
+// ids, names, files[] entries (at most one datasheet), value, field names, hash string
+// syntax, and control and bidi override characters (newline and tab are allowed). With
+// a non-empty dir it also checks the folder without reading it: its name equals the id,
+// symbol.kicad_sym exists, symbol and footprint are regular files (Lstat, a symlink is
+// never followed) and within their size limits. Unknown keys are found by Decode.
 // The hash values and the generated fields are checked by dataform.Validate.
 func Validate(p Part, dir string) []Problem {
 	var problems []Problem
@@ -53,8 +55,14 @@ func Validate(p Part, dir string) []Problem {
 			add(CodeBadAlias, fmt.Sprintf("aliases[%d]", i), "%q is not another part's UUID v4", alias)
 		}
 	}
+	datasheets := 0
 	for i, file := range p.Files {
 		validateFile(file, fmt.Sprintf("files[%d]", i), add)
+		if file.Role == RoleDatasheet {
+			if datasheets++; datasheets == 2 {
+				add(CodeDuplicateDatasheet, fmt.Sprintf("files[%d]", i), "a part has at most one datasheet")
+			}
+		}
 	}
 	for i, field := range p.KiCad.Fields {
 		if strings.TrimSpace(field.Name) == "" {
@@ -69,8 +77,8 @@ func Validate(p Part, dir string) []Problem {
 	}
 
 	eachString(p, func(path, value string) {
-		if i := strings.IndexFunc(value, unicode.IsControl); i >= 0 {
-			add(CodeControlCharacter, path, "control character U+%04X", []rune(value[i:])[0])
+		if i := strings.IndexFunc(value, forbiddenRune); i >= 0 {
+			add(CodeControlCharacter, path, "control or bidi override character U+%04X", []rune(value[i:])[0])
 		}
 	})
 
@@ -79,7 +87,7 @@ func Validate(p Part, dir string) []Problem {
 			add(CodeFolderNameMismatch, "id", "folder %q does not match id %q", name, p.ID)
 		}
 		checkSize := func(name string, limit int64, required bool) {
-			info, err := os.Stat(filepath.Join(dir, name))
+			info, err := os.Lstat(filepath.Join(dir, name))
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 				if required {
@@ -88,7 +96,7 @@ func Validate(p Part, dir string) []Problem {
 			case err != nil:
 				add(CodeMissingFile, name, "%v", err)
 			case !info.Mode().IsRegular():
-				add(CodeMissingFile, name, "not a regular file")
+				add(CodeNotRegularFile, name, "not a regular file (%s)", info.Mode().Type())
 			case info.Size() > limit:
 				add(CodeTooLarge, name, "%d bytes, more than %d", info.Size(), limit)
 			}
@@ -97,6 +105,20 @@ func Validate(p Part, dir string) []Problem {
 		checkSize(FootprintFileName, MaxFootprintSize, false)
 	}
 	return problems
+}
+
+// forbiddenRune reports the characters text may not hold: control characters except
+// newline and tab (CR is turned into LF when writing), and the bidi embedding, override
+// and isolate characters U+202A–U+202E and U+2066–U+2069.
+func forbiddenRune(r rune) bool {
+	switch {
+	case r == '\n' || r == '\t':
+		return false
+	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+		return true
+	default:
+		return unicode.IsControl(r)
+	}
 }
 
 func validateFile(file File, at string, add func(code, path, format string, args ...any)) {

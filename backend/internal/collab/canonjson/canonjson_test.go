@@ -29,6 +29,20 @@ func TestNumber(t *testing.T) {
 		9007199254740992:        "9007199254740992",
 		295147905179352830000.0: "295147905179352830000",
 	}
+	// Cases from the review, checked against ECMAScript's Number.prototype.toString.
+	for in, want := range map[float64]string{
+		123456789012345680000:  "123456789012345680000",
+		1e23:                   "1e+23",
+		2e-7:                   "2e-7",
+		-1e-7:                  "-1e-7",
+		0.00001:                "0.00001",
+		0.000001234:            "0.000001234",
+		1.23e-18:               "1.23e-18",
+		1e-323:                 "1e-323",
+		1.2345678901234568e+22: "1.2345678901234568e+22",
+	} {
+		cases[in] = want
+	}
 	for in, want := range cases {
 		got, err := Number(in)
 		if err != nil || got != want {
@@ -50,6 +64,11 @@ func TestString(t *testing.T) {
 		"\x01\x1f":   `"\u0001\u001f"`,
 		"<&> €  ":    "\"<&> €  \"",
 	}
+	// From the review: DEL and C1 controls are not escaped (RFC 8785), invalid UTF-8
+	// becomes U+FFFD, astral characters stay as they are.
+	cases["\x7f\u0080"] = "\"\x7f\u0080\""
+	cases["a\xffb"] = "\"a\uFFFDb\""
+	cases["\U0001F600"] = "\"\U0001F600\""
 	for in, want := range cases {
 		if got := String(in); got != want {
 			t.Errorf("String(%q) = %s; want %s", in, got, want)

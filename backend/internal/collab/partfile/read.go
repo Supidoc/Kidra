@@ -20,18 +20,14 @@ var ErrUnknownFormat = errors.New("unknown part.json format")
 // returns an error wrapping ErrUnknownFormat; an invalid one a *ProblemsError, together
 // with what could be parsed.
 func Read(dir string) (Part, error) {
-	file, err := os.Open(filepath.Join(dir, FileName))
-	if err != nil {
+	data, err := ReadRegular(filepath.Join(dir, FileName), MaxPartSize)
+	switch {
+	case errors.Is(err, ErrNotRegular):
+		return Part{}, &ProblemsError{Problems: []Problem{{Code: CodeNotRegularFile, Path: FileName, Message: err.Error()}}}
+	case errors.Is(err, ErrTooLarge):
+		return Part{}, &ProblemsError{Problems: []Problem{{Code: CodeTooLarge, Path: FileName, Message: err.Error()}}}
+	case err != nil:
 		return Part{}, err
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, MaxPartSize+1))
-	if err != nil {
-		return Part{}, err
-	}
-	if len(data) > MaxPartSize {
-		return Part{}, &ProblemsError{Problems: []Problem{{Code: CodeTooLarge, Path: FileName,
-			Message: fmt.Sprintf("larger than %d bytes", MaxPartSize)}}}
 	}
 	part, err := Decode(data)
 	if err != nil {
@@ -41,6 +37,41 @@ func Read(dir string) (Part, error) {
 		return part, &ProblemsError{Problems: problems}
 	}
 	return part, nil
+}
+
+// ErrNotRegular: a part folder file is a symlink, a FIFO, a directory or anything else
+// but a regular file. ErrTooLarge: it is over its size limit.
+var (
+	ErrNotRegular = errors.New("not a regular file")
+	ErrTooLarge   = errors.New("file too large")
+)
+
+// ReadRegular reads a file of a part folder: only after Lstat shows a regular file (a
+// symlink is never followed, a FIFO never opened), and at most limit bytes.
+func ReadRegular(name string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(name), ErrNotRegular)
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%s: %w: %d bytes, more than %d", filepath.Base(name), ErrTooLarge, info.Size(), limit)
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s: %w: more than %d bytes", filepath.Base(name), ErrTooLarge, limit)
+	}
+	return data, nil
 }
 
 // Decode parses part.json content. It checks the format first and stops there when it

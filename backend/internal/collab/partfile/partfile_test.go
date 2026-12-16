@@ -169,6 +169,14 @@ func TestUT03ValidationProblemCodes(t *testing.T) {
 			}
 		}, code: CodeTooLarge},
 		{name: "control character", mutate: func(_ *testing.T, _ string, p *Part) { p.Kidra.Description = "bell\x07" }, code: CodeControlCharacter},
+		{name: "symlinked symbol", mutate: func(t *testing.T, dir string, _ *Part) {
+			symlink(t, "/etc/passwd", filepath.Join(dir, SymbolFileName))
+		}, code: CodeNotRegularFile},
+		{name: "second datasheet", mutate: func(_ *testing.T, _ string, p *Part) {
+			second := p.Files[1]
+			second.Hash = strings.Repeat("cd", 32)
+			p.Files = append(p.Files, second)
+		}, code: CodeDuplicateDatasheet},
 	}
 	seen := map[string]string{}
 	for _, tc := range cases {
@@ -205,6 +213,82 @@ func TestUT03ValidationProblemCodes(t *testing.T) {
 	}
 }
 
+func symlink(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, name); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+}
+
+// Newline and tab are allowed in text; other control characters, CR in a hand-written
+// file, and the bidi override characters are not (same code).
+func TestUT03TextCharacters(t *testing.T) {
+	base := readFixture(t)
+	for _, text := range []string{"line 1\nline 2", "a\tb"} {
+		part := base
+		part.Kidra.Description = text
+		if problems := Validate(part, ""); len(problems) > 0 {
+			t.Errorf("%q: %v", text, problems)
+		}
+	}
+	for _, text := range []string{"a\rb", "a\x00b", "a\x7fb", "a\u0085b", "a\u202Ab", "a\u202Eb", "a\u2066b", "a\u2069b"} {
+		part := base
+		part.Kidra.Ratings = []Rating{{Key: "K", Value: text}}
+		if problems := Validate(part, ""); !HasCode(problems, CodeControlCharacter) {
+			t.Errorf("%q: problems %v; want %s", text, problems, CodeControlCharacter)
+		}
+	}
+	for _, text := range []string{"a\u2028b", "a\u200Fb"} { // not in the rejected set
+		part := base
+		part.Kidra.Description = text
+		if problems := Validate(part, ""); len(problems) > 0 {
+			t.Errorf("%q: %v", text, problems)
+		}
+	}
+}
+
+// Writing turns CRLF and lone CR into LF, so the written file validates.
+func TestMarshalLineBreaksInText(t *testing.T) {
+	part := readFixture(t)
+	part.Kidra.Description = "a\r\nb\rc\nd"
+	data, err := Marshal(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Decode(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Kidra.Description != "a\nb\nc\nd" {
+		t.Errorf("description = %q", back.Kidra.Description)
+	}
+	if problems := Validate(back, ""); len(problems) > 0 {
+		t.Errorf("problems: %v", problems)
+	}
+}
+
+// A symlinked part.json is not followed.
+func TestReadRejectsSymlinkedPartJSON(t *testing.T) {
+	dir := fixtureCopy(t, fixtureID)
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	data, _ := os.ReadFile(filepath.Join(dir, FileName))
+	if err := os.WriteFile(target, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, target, filepath.Join(dir, FileName))
+	_, err := Read(dir)
+	var problemsErr *ProblemsError
+	if !errors.As(err, &problemsErr) || !HasCode(problemsErr.Problems, CodeNotRegularFile) {
+		t.Errorf("Read = %v; want %s", err, CodeNotRegularFile)
+	}
+	if _, err := ReadRegular(filepath.Join(dir, FileName), MaxPartSize); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("ReadRegular = %v; want ErrNotRegular", err)
+	}
+}
+
 // More file entry rules.
 func TestValidateFileEntries(t *testing.T) {
 	yes, no := true, false
@@ -229,6 +313,7 @@ func TestValidateFileEntries(t *testing.T) {
 		{"unknown role", File{Role: "firmware", Hash: hash}, CodeBadRole},
 		{"unknown visibility", File{Role: RoleImage, Hash: hash, Ext: "png", Visibility: "public", Redistributable: &yes}, CodeBadVisibility},
 		{"svg image", File{Role: RoleImage, Hash: hash, Ext: "svg", Visibility: VisibilityLocal, Redistributable: &yes}, CodeBadExtension},
+		{"URL-only 3D model", File{Role: Role3DModel, SourceURL: "https://example.com/a.step"}, CodeBadFileEntry},
 		{"attachment with source", File{Role: RoleDatasheet, Source: "library:a.pdf", Hash: hash, Ext: "pdf", Visibility: VisibilityLocal, Redistributable: &yes}, CodeBadFileEntry},
 	}
 	base := readFixture(t)

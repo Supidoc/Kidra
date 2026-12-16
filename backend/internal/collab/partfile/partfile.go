@@ -298,6 +298,8 @@ const (
 	CodeBadField                 = "bad-field"
 	CodeBadHashString            = "bad-hash-string"
 	CodeMissingFile              = "missing-file"
+	CodeNotRegularFile           = "not-regular-file"
+	CodeDuplicateDatasheet       = "duplicate-datasheet"
 	// Checked by dataform.Validate:
 	CodeBadSymbol           = "bad-symbol"
 	CodeBadFootprint        = "bad-footprint"

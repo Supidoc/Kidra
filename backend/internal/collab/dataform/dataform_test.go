@@ -397,16 +397,11 @@ func TestFileRefs(t *testing.T) {
 	}
 }
 
-// UT-24: model paths normalise as in the source path table; var: and abs: can't be shared.
+// UT-24: model paths normalise as in the source path table; var: and abs: can't be
+// shared. A versioned ${KICAD<n>_3DMODEL_DIR} path is always kicad-stock: (the source
+// depends only on the path text; ownform's TestStockModelPathIgnoresRepositoryFiles
+// checks it with the file in the repository).
 func TestUT24ModelSources(t *testing.T) {
-	repo := t.TempDir()
-	inRepo := filepath.Join(repo, "3dmodels", "Package_SO.3dshapes", "SOIC-8.step")
-	if err := os.MkdirAll(filepath.Dir(inRepo), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(inRepo, []byte("version https://git-lfs.github.com/spec/v1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	resolver := modelsource.Resolver{ModelDir: "3dmodels"}
 	hash := strings.Repeat("0a", 32)
 	cases := []struct {
@@ -416,7 +411,7 @@ func TestUT24ModelSources(t *testing.T) {
 		{"${KICAD6_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.wrl", "kicad-stock:Resistor_SMD.3dshapes/R_0603_1608Metric.wrl", true},
 		{"${KICAD7_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step", "kicad-stock:Resistor_SMD.3dshapes/R_0603_1608Metric.step", true},
 		{"${KICAD8_3DMODEL_DIR}/a/./b/../R.step", "kicad-stock:a/R.step", true},
-		{"${KICAD9_3DMODEL_DIR}/Package_SO.3dshapes/SOIC-8.step", "library:3dmodels/Package_SO.3dshapes/SOIC-8.step", true},
+		{"${KICAD9_3DMODEL_DIR}/Package_SO.3dshapes/SOIC-8.step", "kicad-stock:Package_SO.3dshapes/SOIC-8.step", true},
 		{"${KICAD10_3DMODEL_DIR}\\Resistor_SMD.3dshapes\\R_0805.step", "kicad-stock:Resistor_SMD.3dshapes/R_0805.step", true},
 		{"${KIDRA_3DMODEL_DIR}/Own/Part.STEP", "library:3dmodels/Own/Part.STEP", true},
 		{"${KICAD_USER_3DMODEL_DIR}/x.step", "library:3dmodels/x.step", true},
@@ -430,7 +425,7 @@ func TestUT24ModelSources(t *testing.T) {
 		{"C:\\models\\x.step", "abs:C:/models/x.step", false},
 	}
 	for _, tc := range cases {
-		got, err := ModelSource(resolver, tc.path, repo)
+		got, err := ModelSource(resolver, tc.path)
 		if err != nil || got != tc.want {
 			t.Errorf("ModelSource(%q) = %q, %v; want %q", tc.path, got, err, tc.want)
 			continue
@@ -439,12 +434,8 @@ func TestUT24ModelSources(t *testing.T) {
 			t.Errorf("Shareable(%q) = %v; want %v", got, !tc.shareable, tc.shareable)
 		}
 	}
-	// Without a library root the stock-in-repository check is skipped.
-	if got, _ := ModelSource(resolver, "${KICAD9_3DMODEL_DIR}/Package_SO.3dshapes/SOIC-8.step", ""); got != "kicad-stock:Package_SO.3dshapes/SOIC-8.step" {
-		t.Errorf("without library root: %q", got)
-	}
 	for _, bad := range []string{"", "../../x.step", "${KIDRA_3DMODEL_DIR}/../../x.step", "a/${X}/b.step"} {
-		if got, err := ModelSource(resolver, bad, repo); err == nil {
+		if got, err := ModelSource(resolver, bad); err == nil {
 			t.Errorf("ModelSource(%q) = %q; want an error", bad, got)
 		}
 	}

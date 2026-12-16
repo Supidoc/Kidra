@@ -122,7 +122,7 @@ func options(t *testing.T, repo string, committed bool) Options {
 	if committed {
 		reader = library.NewCommittedReader(manager)
 	}
-	return Options{Library: reader, Resolver: modelsource.Resolver{ModelDir: "3dmodels"}, LibraryRoot: repo}
+	return Options{Library: reader, Resolver: modelsource.Resolver{ModelDir: "3dmodels"}}
 }
 
 func newRecord(t *testing.T, app core.App, collection string, values map[string]any) *core.Record {
