@@ -77,6 +77,9 @@ type Cmd struct {
 	// SysProcAttr is passed to the process unchanged, e.g. to start it without a
 	// controlling terminal.
 	SysProcAttr *syscall.SysProcAttr
+	// WaitDelay, when set, bounds the wait for the output after the timeout killed
+	// git, for a child (gpg, a filter) that keeps it open. Zero waits as before.
+	WaitDelay time.Duration
 }
 
 // Exec runs one git call with the same no-prompt environment as every other call and
@@ -101,9 +104,7 @@ func (g *Git) Exec(ctx context.Context, c Cmd) ([]byte, error) {
 	cmd.Env = append(cmd.Env, c.Env...)
 	cmd.Stdin = c.Stdin
 	cmd.SysProcAttr = c.SysProcAttr
-	// A child git started (gpg, a filter) may keep the output open after a timeout
-	// killed git; don't wait for it forever.
-	cmd.WaitDelay = 5 * time.Second
+	cmd.WaitDelay = c.WaitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

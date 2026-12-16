@@ -30,7 +30,16 @@ func (w *Writer) renameAll(ctx context.Context, r *repo, j *journal, hooks bool)
 		}
 		src := filepath.Join(r.tmpDir(j.ID), t.Tmp)
 		if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
-			continue // renamed before a crash
+			// Renamed before a crash, if the target holds the new content; otherwise
+			// the temp file was lost and the write must be rolled back.
+			cur, regular, err := r.currentBlob(ctx, t.Path)
+			if err != nil {
+				return err
+			}
+			if !regular || cur != t.New {
+				return fmt.Errorf("temp file of %s is missing and the target doesn't hold the new content", t.Path)
+			}
+			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
@@ -114,6 +123,7 @@ func (w *Writer) commit(ctx context.Context, r *repo, j *journal) error {
 		if sign {
 			args = []string{"commit-tree", "-S", tree, "-p", j.Head, "-F", "-"}
 			c.timeout = signTimeout
+			c.waitDelay = 2 * time.Second // gpg or pinentry may keep stderr open
 			c.noTTY = true
 			c.env = []string{"GPG_TTY=", "PINENTRY_USER_DATA=", "GIT_TERMINAL_PROMPT=0"}
 		}

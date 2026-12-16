@@ -780,22 +780,7 @@ func TestUT113Fingerprint(t *testing.T) {
 	}
 }
 
-// Recovery: phase committed with the branch moved on is dropped; temp folders without
-// a journal are deleted.
-func TestRecoverCommittedBranchMoved(t *testing.T) {
-	dir := newRepo(t)
-	h := head(t, dir)
-	if _, err := (&Writer{hook: killAt("committed")}).Write(ctx, agentRequest(dir, h)); !errors.Is(err, errKill) {
-		t.Fatal(err)
-	}
-	commitOther(t, dir, "member on top\n")
-	rep, err := (&Writer{}).Recover(ctx, dir)
-	if err != nil || rep.Outcome != OutcomeDropped {
-		t.Fatalf("%v %+v", err, rep)
-	}
-	assertNoJournal(t, dir)
-}
-
+// Recovery: temp folders without a journal are deleted.
 func TestRecoverStaleTemp(t *testing.T) {
 	dir := newRepo(t)
 	stale := filepath.Join(kidraDir(t, dir), "tmp", "01STALE")

@@ -64,16 +64,18 @@ type call struct {
 	// globPathspecs leaves GIT_LITERAL_PATHSPECS unset; check-ignore refuses it
 	// ("pathspec magic not supported by this command: 'literal'").
 	globPathspecs bool
+	waitDelay     time.Duration
 }
 
 func (r *repo) exec(ctx context.Context, c call, args ...string) ([]byte, error) {
 	full := append([]string{"-c", "core.hooksPath=" + r.noHooksDir()}, args...)
 	cmd := gitrepo.Cmd{
-		Dir:     r.top,
-		Args:    full,
-		Env:     c.env,
-		Stdin:   c.stdin,
-		Timeout: c.timeout,
+		Dir:       r.top,
+		Args:      full,
+		Env:       c.env,
+		Stdin:     c.stdin,
+		Timeout:   c.timeout,
+		WaitDelay: c.waitDelay,
 	}
 	if !c.globPathspecs {
 		cmd.Env = append([]string{"GIT_LITERAL_PATHSPECS=1"}, cmd.Env...)
@@ -86,6 +88,17 @@ func (r *repo) exec(ctx context.Context, c call, args ...string) ([]byte, error)
 
 func (r *repo) output(ctx context.Context, args ...string) ([]byte, error) {
 	return r.exec(ctx, call{}, args...)
+}
+
+// fsyncObjects makes hash-object -w sync the loose object it writes (git's default,
+// core.fsync=committed,-loose-object, doesn't); core.fsyncObjectFiles is the same for
+// git before 2.36 (newer git prints a deprecation warning on stderr only).
+var fsyncObjects = []string{"-c", "core.fsync=loose-object", "-c", "core.fsyncObjectFiles=true"}
+
+// hashWrite stores content in the object database durably and returns its id.
+func (r *repo) hashWrite(ctx context.Context, args ...string) (string, error) {
+	full := append(append([]string{}, fsyncObjects...), "hash-object", "-w")
+	return r.run(ctx, append(full, args...)...)
 }
 
 func (r *repo) run(ctx context.Context, args ...string) (string, error) {
@@ -308,6 +321,18 @@ func (r *repo) inspect(ctx context.Context, mode, head string, paths []string) (
 		if len(bytes.TrimSpace(out)) > 0 {
 			return nil, refused("targets differ from HEAD (modified, staged or untracked): %s", statusPaths(out))
 		}
+		// git status hides local edits of files marked assume-unchanged or
+		// skip-worktree: refuse those, and compare the working files below too.
+		args = append([]string{"ls-files", "-v", "-z", "--"}, paths...)
+		out, err = r.output(ctx, args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range splitZ(out) {
+			if len(rec) > 2 && (rec[0] == 'S' || (rec[0] >= 'a' && rec[0] <= 'z')) {
+				return nil, refused("%s is marked assume-unchanged or skip-worktree", rec[2:])
+			}
+		}
 		entries, err := r.lsTree(ctx, head, paths)
 		if err != nil {
 			return nil, err
@@ -325,6 +350,11 @@ func (r *repo) inspect(ctx context.Context, mode, head string, paths []string) (
 			if e.mode != "100644" && e.mode != "100755" {
 				return nil, refused("%s is not a regular file in HEAD (mode %s)", p, e.mode)
 			}
+			if cur, regular, err := r.currentBlob(ctx, p); err != nil {
+				return nil, err
+			} else if !regular || (cur != "" && cur != e.oid) {
+				return nil, refused("%s differs from HEAD", p)
+			}
 			olds[i] = old{oid: e.oid, exec: e.mode == "100755"}
 		}
 		return olds, nil
@@ -340,7 +370,7 @@ func (r *repo) inspect(ctx context.Context, mode, head string, paths []string) (
 		if !fi.Mode().IsRegular() {
 			return nil, refused("%s is not a regular file", p)
 		}
-		oid, err := r.run(ctx, "hash-object", "-w", "--no-filters", "--", p)
+		oid, err := r.hashWrite(ctx, "--no-filters", "--", p)
 		if err != nil {
 			return nil, err
 		}

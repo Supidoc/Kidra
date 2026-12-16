@@ -223,7 +223,7 @@ func (w *Writer) Write(ctx context.Context, req Request) (Result, error) {
 				_ = os.RemoveAll(tmpDir)
 				return res, err
 			}
-			jt.New, err = r.run(ctx, "hash-object", "-w", "--path="+t.Path, "--", tmp)
+			jt.New, err = r.hashWrite(ctx, "--path="+t.Path, "--", tmp)
 			if err != nil {
 				_ = os.RemoveAll(tmpDir)
 				return res, err
@@ -232,7 +232,11 @@ func (w *Writer) Write(ctx context.Context, req Request) (Result, error) {
 		j.Targets = append(j.Targets, jt)
 	}
 
-	// Step 6: journal, phase prepared.
+	// Step 6: journal, phase prepared, once the temp files' folder is on disk.
+	if err := syncDir(tmpDir); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return res, err
+	}
 	if err := r.saveJournal(j); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return res, err

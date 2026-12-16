@@ -89,6 +89,19 @@ func (w *Writer) recoverLocked(ctx context.Context, r *repo) (Report, error) {
 		return rep, nil
 	}
 
+	// The member committed on top of Kidra's commit before recovery ran: it landed.
+	// Rolling back would put a revert into the working tree.
+	if j.NewCommit != "" && branchAt != "" && r.isAncestor(ctx, j.NewCommit, branchAt) {
+		if j.Phase != phaseIndexSynced {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("branch %s moved on from Kidra's commit %s; index not synced", j.Branch, short(j.NewCommit)))
+		}
+		if err := w.pair(ctx, r, j, &res); err != nil {
+			return rep, err
+		}
+		rep.Outcome = OutcomeFinished
+		return rep, nil
+	}
+
 	switch j.Phase {
 	case phaseIndexSynced:
 		// Branch already moved on after the index sync; only the pair is left.
@@ -143,6 +156,12 @@ func (w *Writer) recoverLocked(ctx context.Context, r *repo) (Report, error) {
 	rep.Changed = changed
 	rep.Outcome = OutcomeRolledBack
 	return rep, nil
+}
+
+// isAncestor reports whether commit is an ancestor of tip.
+func (r *repo) isAncestor(ctx context.Context, commit, tip string) bool {
+	_, err := r.run(ctx, "merge-base", "--is-ancestor", commit, tip)
+	return err == nil
 }
 
 // rollForward finishes step 8 of a journal in phase prepared after checking step 4
