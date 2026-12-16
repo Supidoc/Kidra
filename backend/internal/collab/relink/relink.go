@@ -128,6 +128,9 @@ func (f *Files) Plan(ctx context.Context, project string, changes []Change) (Pla
 	if err != nil {
 		return Plan{}, err
 	}
+	if err := checkRelativeSheets(hierarchy); err != nil {
+		return Plan{}, err
+	}
 	plan := Plan{
 		Files:   map[string]string{},
 		Changes: append([]Change(nil), changes...),
@@ -190,6 +193,9 @@ func (f *Files) Apply(ctx context.Context, plan Plan) error {
 	// 2. Nothing changed underneath.
 	hierarchy, err := schematic.LoadHierarchy(rootSch)
 	if err != nil {
+		return err
+	}
+	if err := checkRelativeSheets(hierarchy); err != nil {
 		return err
 	}
 	if len(hierarchy.Files) != len(plan.Files) {
@@ -256,7 +262,11 @@ func (f *Files) Apply(ctx context.Context, plan Plan) error {
 				return err
 			}
 		}
-		netlist, err := f.Netlist.Netlist(ctx, filepath.Join(base, filepath.FromSlash(plan.Root)))
+		tmpRoot := filepath.Join(base, filepath.FromSlash(plan.Root))
+		if err := checkInside(tmpRoot, base); err != nil {
+			return err
+		}
+		netlist, err := f.Netlist.Netlist(ctx, tmpRoot)
 		if err != nil {
 			return fmt.Errorf("netlist check (%s schematic): %w", side, err)
 		}
@@ -271,11 +281,58 @@ func (f *Files) Apply(ctx context.Context, plan Plan) error {
 	if err != nil {
 		return err
 	}
+	if err := rehash(plan); err != nil {
+		os.RemoveAll(backup)
+		return err
+	}
 	if err := f.Writer.WriteMember(ctx, plan.Repo, targets, expected); err != nil {
 		os.RemoveAll(backup)
 		return err
 	}
 	f.pruneBackups(filepath.Dir(backup))
+	return nil
+}
+
+// ErrAbsoluteSheet refuses a project whose sheets reference a schematic by absolute path.
+var ErrAbsoluteSheet = errors.New("a sheet references its schematic file by an absolute path; reference it relative to the project (Edit Sheet Properties in KiCad) and try again")
+
+// checkRelativeSheets refuses absolute Sheetfile paths (POSIX, Windows drive or UNC): the
+// netlist check's temp copy would still load the original file through them.
+func checkRelativeSheets(h *schematic.Hierarchy) error {
+	for _, file := range h.Files {
+		for _, sheet := range file.Sheets {
+			if schematic.IsAbsSheetPath(sheet.File) {
+				return fmt.Errorf("%w (sheet %q in %s uses %s)", ErrAbsoluteSheet, sheet.Name, filepath.Base(file.Path), sheet.File)
+			}
+		}
+	}
+	return nil
+}
+
+// checkInside makes sure every schematic of the temp copy's hierarchy lies in base, so
+// the netlist check never reads a file of the real project.
+func checkInside(root, base string) error {
+	h, err := schematic.LoadHierarchy(root)
+	if err != nil {
+		return fmt.Errorf("netlist check: %w", err)
+	}
+	for _, file := range h.Files {
+		rel, err := filepath.Rel(base, file.Path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("netlist check: %s lies outside the temp copy", file.Path)
+		}
+	}
+	return nil
+}
+
+// rehash checks every planned file again, edited or not, right before writing.
+func rehash(plan Plan) error {
+	for rel, want := range plan.Files {
+		data, err := os.ReadFile(filepath.Join(plan.Repo, filepath.FromSlash(rel)))
+		if err != nil || HashContent(data) != want {
+			return fmt.Errorf("%w (%s)", ErrChanged, rel)
+		}
+	}
 	return nil
 }
 

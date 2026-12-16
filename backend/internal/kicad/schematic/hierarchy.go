@@ -3,7 +3,23 @@ package schematic
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strings"
 )
+
+// SheetPath returns a Sheetfile value with forward slashes: KiCad on Windows may write
+// backslashes, and KiCad reads either on every platform. The file itself is not changed.
+func SheetPath(file string) string {
+	return strings.ReplaceAll(file, `\`, "/")
+}
+
+var windowsAbs = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+
+// IsAbsSheetPath reports whether a Sheetfile value is absolute on any platform: a POSIX
+// path (/…), a Windows drive path (C:\… or C:/…) or a UNC path (\\server\… or //server/…).
+func IsAbsSheetPath(file string) bool {
+	return strings.HasPrefix(file, "/") || strings.HasPrefix(file, `\`) || windowsAbs.MatchString(file)
+}
 
 // Hierarchy is a project's schematic files: the root sheet and every file reached through
 // Sheetfile, each loaded once even when several sheets use it.
@@ -46,7 +62,7 @@ func LoadHierarchy(rootPath string) (*Hierarchy, error) {
 		}
 		h.Uses[path] += uses
 		for _, sheet := range file.Sheets {
-			child := filepath.FromSlash(sheet.File)
+			child := filepath.FromSlash(SheetPath(sheet.File))
 			if !filepath.IsAbs(child) {
 				child = filepath.Join(filepath.Dir(path), child)
 			}

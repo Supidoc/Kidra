@@ -211,3 +211,48 @@ func TestSystemProcessesListsSomething(t *testing.T) {
 		t.Error("no processes listed")
 	}
 }
+
+// A Sheetfile written on Windows with backslashes loads on every platform.
+func TestLoadHierarchyBackslashSheetfile(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"hier.kicad_sch", "sub.kicad_sch"} {
+		data, err := os.ReadFile(fixture("hier", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "hier.kicad_sch" {
+			data = []byte(strings.ReplaceAll(string(data), `"Sheetfile" "sub.kicad_sch"`, `"Sheetfile" ".\\sub.kicad_sch"`))
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := LoadHierarchy(filepath.Join(dir, "hier.kicad_sch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Files) != 2 || h.Uses[filepath.Join(dir, "sub.kicad_sch")] != 2 {
+		t.Errorf("files = %d, uses = %v", len(h.Files), h.Uses)
+	}
+	if h.Files[0].Sheets[0].File != `.\sub.kicad_sch` {
+		t.Errorf("stored Sheetfile = %q", h.Files[0].Sheets[0].File)
+	}
+}
+
+func TestIsAbsSheetPath(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/home/u/p/sub.kicad_sch":    true,
+		`C:\p\sub.kicad_sch`:         true,
+		"c:/p/sub.kicad_sch":         true,
+		`\\server\share\s.kicad_sch`: true,
+		"//server/share/s.kicad_sch": true,
+		"sub.kicad_sch":              false,
+		`s\sub.kicad_sch`:            false,
+		"../shared/sub.kicad_sch":    false,
+		"C.kicad_sch":                false,
+	} {
+		if got := IsAbsSheetPath(path); got != want {
+			t.Errorf("IsAbsSheetPath(%q) = %v", path, got)
+		}
+	}
+}
