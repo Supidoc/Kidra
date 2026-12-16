@@ -79,6 +79,7 @@ func TestReportModels(t *testing.T) {
 		{"${KIDRA_3DMODEL_DIR}/lfs.step", "3D model is an unfetched Git LFS file"},
 		{"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603.wrl", ""},
 		{"${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_9999.wrl", "3D model file missing"},
+		{"${KICAD9_3DMODEL_DIR}/ok.step", "3D model is not a KiCad stock model"}, // only in the repository's model dir
 		{"${MYLIB}/x.step", "3D model path uses an unknown variable"},
 		{"/home/someone/x.step", "3D model path is absolute"},
 		{"${KIDRA_3DMODEL_DIR}/../../x.step", "3D model path is invalid"},
@@ -131,14 +132,14 @@ func TestReportModelsWithoutStockModels(t *testing.T) {
 	writeFile(t, stock, "Resistor_SMD.3dshapes/R_0603.step", "solid")
 	writeFile(t, repo, "3dmodels/Mine.3dshapes/X.step", "solid")
 	a := newFootprint(t, app, "R_0603", "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603.wrl", true)
-	b := newFootprint(t, app, "X", "${KICAD10_3DMODEL_DIR}/Mine.3dshapes/X.step", true) // found in the repo
+	b := newFootprint(t, app, "X", "${KICAD10_3DMODEL_DIR}/Mine.3dshapes/X.step", true) // in the repo, but unknown whether stock
 
 	reportModels(app, modelsource.Resolver{ModelDir: "3dmodels"}, repo)
 	notice := activeNotice(t, app, keyStockModels)
 	if notice == nil {
 		t.Fatal("no stock models notice")
 	}
-	if body := notice.GetString("body"); !strings.HasPrefix(body, "1 footprint uses") || !strings.HasSuffix(body, "Footprints: R_0603") {
+	if body := notice.GetString("body"); !strings.HasPrefix(body, "2 footprints use") || !strings.HasSuffix(body, "Footprints: R_0603, X") {
 		t.Errorf("body = %q", body)
 	}
 	for _, footprint := range []*core.Record{a, b} {
@@ -150,6 +151,17 @@ func TestReportModelsWithoutStockModels(t *testing.T) {
 	reportModels(app, modelsource.Resolver{ModelDir: "3dmodels", StockDir: stock}, repo)
 	if activeNotice(t, app, keyStockModels) != nil {
 		t.Error("stock models notice not resolved")
+	}
+	// With the stock models known, X turns out to be only in the library repository.
+	if activeNotice(t, app, keyModel+a.Id) != nil {
+		t.Error("real stock model got a notice")
+	}
+	notice = activeNotice(t, app, keyModel+b.Id)
+	if notice == nil || notice.GetString("title") != "3D model is not a KiCad stock model: X" {
+		t.Fatalf("X: notice = %v", notice)
+	}
+	if body := notice.GetString("body"); !strings.Contains(body, "${KIDRA_3DMODEL_DIR}/Mine.3dshapes/X.step") {
+		t.Errorf("body = %q", body)
 	}
 }
 
