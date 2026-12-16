@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 
 	"kidra/internal/gitrepo"
+	"kidra/internal/library/modelsource"
 )
 
 type noRenderer struct{}
@@ -46,7 +47,7 @@ func TestStandaloneSyncWatchesTheWorkingTree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	librarySync := NewSync(app, manager, noRenderer{})
+	librarySync := NewSync(app, manager, noRenderer{}, modelsource.Resolver{ModelDir: "3dmodels"})
 
 	if !librarySync.Run(true) {
 		t.Fatal("Run skipped")

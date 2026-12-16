@@ -13,6 +13,7 @@ import (
 
 	"kidra/internal/gitrepo"
 	"kidra/internal/kicad/cli"
+	"kidra/internal/library/modelsource"
 	"kidra/internal/notify"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -63,6 +64,7 @@ type Sync struct {
 	app      core.App
 	git      *gitrepo.Manager
 	renderer cli.Renderer
+	models   modelsource.Resolver
 
 	syncing      atomic.Bool
 	pullFailures int         // consecutive failed pulls; only touched by Run, which never overlaps
@@ -71,10 +73,14 @@ type Sync struct {
 	renderMu  sync.Mutex
 	rendering bool
 	pending   []renderJob
+
+	modelMu sync.Mutex // serializes CheckModels
 }
 
-func NewSync(app core.App, git *gitrepo.Manager, renderer cli.Renderer) *Sync {
-	return &Sync{app: app, git: git, renderer: renderer}
+// NewSync creates the sync. models resolves footprint 3D model paths for the missing-model
+// notices (see CheckModels).
+func NewSync(app core.App, git *gitrepo.Manager, renderer cli.Renderer, models modelsource.Resolver) *Sync {
+	return &Sync{app: app, git: git, renderer: renderer, models: models}
 }
 
 // Run pulls the repository and re-parses it when it changed, when force is set, or
@@ -151,6 +157,7 @@ func (s *Sync) Run(force bool) bool {
 	// Resolving by prefix needs a complete view of both kinds; a failed run lacks one.
 	if readable {
 		reportParse(s.app, report, time.Now())
+		s.CheckModels()
 	}
 	s.parsed.Store(ok)
 	logger.Info("library repository parsed", "symbolsToRender", len(symbolJobs), "footprintsToRender", len(footprintJobs))

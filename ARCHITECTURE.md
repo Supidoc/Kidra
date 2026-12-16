@@ -209,8 +209,10 @@ new ones. Producers call `notify.Raise`, and `Resolve` / `ResolveMissing(prefix,
 problem is gone; a resolved notice that comes back is reopened and unread again, as is one whose
 severity rises. They log notify errors and never fail because of them. Today's producers are the
 library sync (`library/notices.go`: `sync:parse:`, `sync:duplicate:`, `sync:pull`, `sync:render:`,
-`sync:changes:`), the parts that lost their symbol or footprint (`parts:unavailable:`) and the
-missing kicad-cli (`system:kicad-cli`). A daily cron deletes notices resolved or (info) last seen
+`sync:changes:`), footprints whose 3D model can't be found (`library/modelnotices.go`:
+`sync:model:`, re-checked after each parse and on every 3D model upload; `system:stock-models` when
+footprints use KiCad stock models but the machine has none), the parts that lost their symbol or
+footprint (`parts:unavailable:`) and the missing kicad-cli (`system:kicad-cli`). A daily cron deletes notices resolved or (info) last seen
 more than 30 days ago. Members only read the collection (rule: own or global notices); read state is
 per user in `readBy`, set through `POST /api/kidra/notifications/{id}/read` and `/read-all`. The
 frontend (`lib/data/notifications.svelte.ts`) subscribes to the collection in realtime; the sidebar
