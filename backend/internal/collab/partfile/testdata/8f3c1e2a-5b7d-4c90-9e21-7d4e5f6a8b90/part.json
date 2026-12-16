@@ -1,0 +1,68 @@
+{
+  "format": 1,
+  "id": "8f3c1e2a-5b7d-4c90-9e21-7d4e5f6a8b90",
+  "symbolName": "8f3c1e2a5b7d",
+  "origin": "i-4f9a2c71e0b3",
+  "aliases": [
+    "1b2c3d4e-0000-4000-8000-000000000001"
+  ],
+  "kidra": {
+    "category": "Resistors",
+    "designator": "R",
+    "description": "Thick film resistor 10k 1% 0603, \"Würth\" \\ test",
+    "tags": [
+      "resistor",
+      "smd"
+    ],
+    "value": {
+      "si": 10000,
+      "unit": "Ohm"
+    },
+    "manufacturer": "Yageo",
+    "mpn": "RC0603FR-0710KL",
+    "status": "Active",
+    "excludeFromBom": false,
+    "excludeFromBoard": false,
+    "ratings": [
+      {
+        "key": "Power",
+        "value": "0.1W"
+      },
+      {
+        "key": "Tolerance",
+        "value": "1%"
+      }
+    ],
+    "distributors": [
+      {
+        "name": "Mouser",
+        "number": "603-RC0603FR-0710KL"
+      }
+    ],
+    "footprintName": "R_0603_1608Metric"
+  },
+  "files": [
+    { "role": "3d-model", "source": "kicad-stock:Resistor_SMD.3dshapes/R_0603_1608Metric.step" },
+    { "role": "datasheet", "hash": "4be1c0e6a0b3a1f1f5a0e1d6c7b8a9f0e1d2c3b4a5968778695a4b3c2d1e0f9a", "ext": "pdf", "visibility": "local", "redistributable": false, "sourceUrl": "https://www.yageo.com/datasheet.pdf" }
+  ],
+  "kicad": {
+    "fields": [
+      { "name": "Value", "value": "10k", "visible": true },
+      { "name": "Footprint", "value": "kidra-prj-fp:8f3c1e2a5b7d", "visible": false },
+      { "name": "Datasheet", "value": "${KIPRJMOD}/.kidra/files/local/4be1c0e6a0b3a1f1f5a0e1d6c7b8a9f0e1d2c3b4a5968778695a4b3c2d1e0f9a.pdf", "visible": false },
+      { "name": "Description", "value": "Thick film resistor 10k 1% 0603, \"Würth\" \\ test", "visible": false },
+      { "name": "ki_keywords", "value": "resistor smd", "visible": false },
+      { "name": "Manufacturer", "value": "Yageo", "visible": false },
+      { "name": "Manufacturer Number", "value": "RC0603FR-0710KL", "visible": false },
+      { "name": "Status", "value": "Active", "visible": false },
+      { "name": "Power", "value": "0.1W", "visible": false },
+      { "name": "Tolerance", "value": "1%", "visible": false },
+      { "name": "Mouser Number", "value": "603-RC0603FR-0710KL", "visible": false },
+      { "name": "Datasheet URL", "value": "https://www.yageo.com/datasheet.pdf", "visible": false }
+    ]
+  },
+  "hash": {
+    "data": "kd1:0000000000000000000000000000000000000000000000000000000000000000",
+    "display": "kp1:0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

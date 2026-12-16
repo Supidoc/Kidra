@@ -1,0 +1,11 @@
+(kicad_symbol_lib (version 20241209) (generator "kidra")
+  (symbol "8f3c1e2a5b7d" (in_bom yes) (on_board yes)
+    (property "Reference" "R" (at 0 0 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "10k" (at 0 -2.54 0) (effects (font (size 1.27 1.27))))
+    (symbol "8f3c1e2a5b7d_1_1"
+      (rectangle (start -1 2) (end 1 -2) (stroke (width 0.254) (type default)) (fill (type none)))
+      (pin passive line (at 0 3.81 270) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+      (pin passive line (at 0 -3.81 90) (length 1.27) (name "~" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+    )
+  )
+)
