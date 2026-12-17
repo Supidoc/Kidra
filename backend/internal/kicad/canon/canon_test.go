@@ -221,3 +221,13 @@ func TestErrors(t *testing.T) {
 		t.Error("cyclic extends: no error")
 	}
 }
+
+// ki_locked ("units not interchangeable") counts by its presence only.
+func TestUnitLockingCounts(t *testing.T) {
+	locked := readFixture(t, "kicad9", "upgraded", "opamp.kicad_sym")
+	block := "\t\t(property \"ki_locked\" \"\"\n\t\t\t(at 0 0 0)\n\t\t\t(show_name no)\n\t\t\t(do_not_autoplace no)\n\t\t\t(effects\n\t\t\t\t(font\n\t\t\t\t\t(size 1.27 1.27)\n\t\t\t\t)\n\t\t\t)\n\t\t)\n"
+	unlocked := replaceOnce(t, locked, block, "")
+	assertDifferent(t, "unit locking removed", symbolHash(t, locked, "LM2904"), symbolHash(t, unlocked, "LM2904"))
+	moved := replaceOnce(t, locked, "(property \"ki_locked\" \"\"\n\t\t\t(at 0 0 0)", "(property \"ki_locked\" \"\"\n\t\t\t(at 5.08 2.54 90)")
+	assertSame(t, "ki_locked moved", symbolHash(t, locked, "LM2904"), symbolHash(t, moved, "LM2904"))
+}
