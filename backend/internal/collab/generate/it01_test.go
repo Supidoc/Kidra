@@ -58,6 +58,8 @@ func TestIT01GeneratedOutputLoadsInKiCad(t *testing.T) {
 		t.Skip("kicad-cli not installed")
 	}
 	t.Setenv("KICAD_CONFIG_HOME", t.TempDir())
+	// kicad-cli keeps its instance lock in TMPDIR; a shared one makes parallel runs warn.
+	t.Setenv("TMPDIR", t.TempDir())
 	kidra := project(t, itParts(t)...)
 	kicad := filepath.Join(kidra, "kicad")
 	outputs := generateDir(t, kidra)
@@ -105,6 +107,8 @@ func TestIT01LibraryTablesInKiCadProject(t *testing.T) {
 		t.Skip("kicad-cli not installed")
 	}
 	t.Setenv("KICAD_CONFIG_HOME", t.TempDir())
+	// kicad-cli keeps its instance lock in TMPDIR; a shared one makes parallel runs warn.
+	t.Setenv("TMPDIR", t.TempDir())
 	parts := standardParts(t)
 	kidra := project(t, parts...)
 	projectDir := filepath.Dir(kidra)
