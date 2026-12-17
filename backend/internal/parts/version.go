@@ -163,9 +163,23 @@ func bumpAll(app core.App, ids []string) error {
 	return nil
 }
 
-// fileReplaced reports whether the save changes the attachment's file.
-func fileReplaced(record *core.Record) bool {
-	return record.GetString("file") != record.Original().GetString("file") || len(record.GetUnsavedFiles("file")) > 0
+// attachmentFields are the attachment fields a part's exported data depends on (see
+// collab/ownform): a change to any of them changes the part. Name and description don't.
+var attachmentFields = []string{"file", "kind", "url", "redistributable", "contentHash"}
+
+// attachmentChanged reports whether the save changes the attachment's file or another
+// field the part's exported data reads.
+func attachmentChanged(record *core.Record) bool {
+	if len(record.GetUnsavedFiles("file")) > 0 {
+		return true
+	}
+	original := record.Original()
+	for _, field := range attachmentFields {
+		if record.GetString(field) != original.GetString(field) {
+			return true
+		}
+	}
+	return false
 }
 
 // registerVersionHooks makes the part version server-owned. Bumps run through the hook
@@ -192,7 +206,7 @@ func registerVersionHooks(app core.App) {
 			if err := e.Next(); err != nil {
 				return err
 			}
-			if name == "attachments" && !fileReplaced(e.Record) {
+			if name == "attachments" && !attachmentChanged(e.Record) {
 				return nil
 			}
 			ids, err := reachedParts(e.App, e.Record)
