@@ -5,6 +5,10 @@
 //
 // The collections come from internal/collab/migrations. Nothing calls Register until the
 // wiring step (internal/app).
+//
+// Clients send only the fields they change in an update: the rules that protect fields
+// use PocketBase's :changed modifier, which counts a JSON field sent back as null as a
+// change from its stored value.
 package instance
 
 import (
@@ -87,6 +91,11 @@ func (e *TransitionError) Error() string {
 // defaults, the freeze when a project switches to manual, and the pull-pending lock.
 func Register(app core.App, opt Options) {
 	app.OnRecordCreate(Actions).BindFunc(func(e *core.RecordEvent) error {
+		if e.Record.GetBool("auto") {
+			if err := requireAutoFollow(e.App, e.Record.GetString("session")); err != nil {
+				return err
+			}
+		}
 		// Clients can't choose state, expiry or result.
 		e.Record.Set("state", StateQueued)
 		e.Record.Set("expires", opt.now().UTC().Add(ActionLifetime))
@@ -115,6 +124,17 @@ func Register(app core.App, opt Options) {
 		}
 		if _, sent := info.Body["removeUnused"]; !sent {
 			e.Record.Set("removeUnused", true)
+		}
+		return e.Next()
+	})
+	app.OnRecordUpdateRequest(PartMaps).BindFunc(func(e *core.RecordRequestEvent) error {
+		if !e.HasSuperuserAuth() {
+			orig := e.Record.Original()
+			if e.Record.GetString("ownPart") != orig.GetString("ownPart") {
+				if _, pending := PendingPullOf(orig); pending || orig.GetString("ownPart") != "" {
+					return e.BadRequestError("The own part of a mapping can only be set while it has none and no pull is pending.", nil)
+				}
+			}
 		}
 		return e.Next()
 	})
@@ -159,6 +179,11 @@ func guardTransition(e *core.RecordEvent, opt Options) error {
 			!opt.now().Before(stored.Expires.Time()) {
 			return &TransitionError{From: stored.State, To: to, Expired: true}
 		}
+		if stored.State == StateQueued && to == StateRunning && e.Record.GetBool("auto") {
+			if err := requireAutoFollow(tx, e.Record.GetString("session")); err != nil {
+				return err
+			}
+		}
 		return e.Next()
 	})
 }
@@ -174,6 +199,27 @@ func inTransaction(e *core.RecordEvent, fn func(tx core.App) error) error {
 	})
 	e.App = outer
 	return err
+}
+
+// ErrNotAutoFollow refuses an auto-push action of a project that isn't in autoFollow
+// (an agent that read the mode before the switch to manual).
+var ErrNotAutoFollow = errors.New("project is not in autoFollow mode")
+
+// requireAutoFollow checks the update mode of the session's project with app (the
+// save's transaction for a claim).
+func requireAutoFollow(app core.App, sessionID string) error {
+	session, err := app.FindRecordById(Sessions, sessionID)
+	if err != nil {
+		return err
+	}
+	project, err := app.FindRecordById(Projects, session.GetString("project"))
+	if err != nil {
+		return err
+	}
+	if project.GetString("updateMode") != ModeAutoFollow {
+		return ErrNotAutoFollow
+	}
+	return nil
 }
 
 // ExpireDue sets every queued action whose expires has passed to expired; a cron calls

@@ -60,7 +60,9 @@ func up(app core.App) error {
 	projects := newCollection("projects", ProjectsID)
 	projects.ListRule = types.Pointer(member)
 	projects.ViewRule = types.Pointer(member)
-	projects.CreateRule = types.Pointer(member)
+	// A new project starts manual; autoFollow only through the confirm path.
+	projects.CreateRule = types.Pointer(member +
+		` && (@request.body.updateMode:isset = false || @request.body.updateMode = "" || @request.body.updateMode = "manual")`)
 	// autoFollow only through the confirm path (instance.ConfirmAutoFollow), which writes
 	// with the app; switching to manual is a plain update.
 	projects.UpdateRule = types.Pointer(member +
@@ -80,9 +82,13 @@ func up(app core.App) error {
 	maps := newCollection("projectPartMaps", PartMapsID)
 	maps.ListRule = types.Pointer(member)
 	maps.ViewRule = types.Pointer(member)
-	maps.CreateRule = types.Pointer(member)
+	// Only the instance (the app) writes pendingPull, rejectedAt and the imported
+	// hashes; a mapping's project and project part never change, its own part only
+	// while it has none and no pull is pending (instance hook).
+	maps.CreateRule = types.Pointer(member + notSet("pendingPull", "rejectedAt", "importedSymbolHash", "importedFootprintHash"))
 	maps.DeleteRule = types.Pointer(member)
-	maps.UpdateRule = types.Pointer(member + unchanged("pendingPull", "rejectedAt", "importedSymbolHash", "importedFootprintHash"))
+	maps.UpdateRule = types.Pointer(member + unchanged("project", "projectPartId",
+		"pendingPull", "rejectedAt", "importedSymbolHash", "importedFootprintHash"))
 	maps.Fields.Add(
 		&core.RelationField{Name: "project", CollectionId: ProjectsID, MaxSelect: 1, Required: true, CascadeDelete: true},
 		&core.TextField{Name: "projectPartId", Required: true, Min: 36, Max: 36, Pattern: "^" + uuidV4 + "$"},
@@ -208,6 +214,15 @@ func addAutodates(c *core.Collection) {
 		&core.AutodateField{Name: "created", OnCreate: true},
 		&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true},
 	)
+}
+
+// notSet refuses the fields in a create's body.
+func notSet(fields ...string) string {
+	s := ""
+	for _, f := range fields {
+		s += " && @request.body." + f + ":isset = false"
+	}
+	return s
 }
 
 // unchanged writes "only hooks may change a field" as one condition per field.

@@ -201,7 +201,11 @@ func TestUT117PairsAppendOnly(t *testing.T) {
 	app := apiApp(t, c)
 	_, tokenA := user(t, app, "a@example.com")
 	project := create(t, app, Projects, map[string]any{"name": "Board A"})
+	other := create(t, app, Projects, map[string]any{"name": "Board C"})
 	mapping := create(t, app, PartMaps, map[string]any{"project": project.Id, "projectPartId": partA})
+	pending := create(t, app, PartMaps, map[string]any{"project": project.Id, "projectPartId": partC, "pendingPull": PendingPull{Action: "act-1"}})
+	x := create(t, app, "parts", map[string]any{"description": "10k"})
+	y := create(t, app, "parts", map[string]any{"description": "22k"})
 	url := "/api/collections/" + AgreedPairs + "/records"
 	pair := fmt.Sprintf(`{"mapping":%q,"projectData":"kd1:aa","projectDisplay":"kp1:bb","ownData":"kd1:aa","commit":"0123abcd","source":"push","heldBack":["Value"]}`, mapping.Id)
 
@@ -246,7 +250,21 @@ func TestUT117PairsAppendOnly(t *testing.T) {
 		{name: "mapping pendingPull", method: http.MethodPatch, url: murl, body: `{"pendingPull":{"action":"x"}}`, token: tokenA, status: 404, contains: []string{`"status":404`}},
 		{name: "mapping importedSymbolHash", method: http.MethodPatch, url: murl, body: `{"importedSymbolHash":"x"}`, token: tokenA, status: 404, contains: []string{`"status":404`}},
 		{name: "mapping rejectedAt", method: http.MethodPatch, url: murl, body: `{"rejectedAt":"2026-01-01 00:00:00.000Z"}`, token: tokenA, status: 404, contains: []string{`"status":404`}},
-		{name: "mapping projectPartId", method: http.MethodPatch, url: murl, body: fmt.Sprintf(`{"projectPartId":%q}`, partB), token: tokenA, status: 200, contains: []string{partB}},
+		{name: "mapping projectPartId", method: http.MethodPatch, url: murl, body: fmt.Sprintf(`{"projectPartId":%q}`, partB), token: tokenA, status: 404, contains: []string{`"status":404`}},
+		{name: "mapping project", method: http.MethodPatch, url: murl, body: fmt.Sprintf(`{"project":%q}`, other.Id), token: tokenA, status: 404, contains: []string{`"status":404`}},
+		{name: "mapping own part set while empty", method: http.MethodPatch, url: murl, body: fmt.Sprintf(`{"ownPart":%q}`, x.Id), token: tokenA, status: 200, contains: []string{x.Id}},
+		{name: "mapping own part re-pointed", method: http.MethodPatch, url: murl, body: fmt.Sprintf(`{"ownPart":%q}`, y.Id), token: tokenA, status: 400, contains: []string{`"status":400`}},
+		{name: "mapping own part cleared", method: http.MethodPatch, url: murl, body: `{"ownPart":""}`, token: tokenA, status: 400, contains: []string{`"status":400`}},
+		{name: "pending import own part", method: http.MethodPatch, url: "/api/collections/" + PartMaps + "/records/" + pending.Id, body: fmt.Sprintf(`{"ownPart":%q}`, y.Id), token: tokenA, status: 400, contains: []string{`"status":400`}},
+		{name: "mapping create with pendingPull", method: http.MethodPost, url: "/api/collections/" + PartMaps + "/records", token: tokenA, status: 400, contains: []string{`"status":400`},
+			body: fmt.Sprintf(`{"project":%q,"projectPartId":%q,"ownPart":%q,"pendingPull":{"action":"x"}}`, other.Id, partB, y.Id)},
+		{name: "mapping create with rejectedAt", method: http.MethodPost, url: "/api/collections/" + PartMaps + "/records", token: tokenA, status: 400, contains: []string{`"status":400`},
+			body: fmt.Sprintf(`{"project":%q,"projectPartId":%q,"rejectedAt":"2026-01-01 00:00:00.000Z"}`, other.Id, partB)},
+		{name: "mapping create with imported hashes", method: http.MethodPost, url: "/api/collections/" + PartMaps + "/records", token: tokenA, status: 400, contains: []string{`"status":400`},
+			body: fmt.Sprintf(`{"project":%q,"projectPartId":%q,"importedSymbolHash":"h","importedFootprintHash":"h"}`, other.Id, partB)},
+		{name: "mapping create", method: http.MethodPost, url: "/api/collections/" + PartMaps + "/records", token: tokenA, status: 200, contains: []string{partB},
+			body: fmt.Sprintf(`{"project":%q,"projectPartId":%q,"ownPart":%q}`, other.Id, partB, y.Id)},
+		{name: "project create in autoFollow", method: http.MethodPost, url: "/api/collections/" + Projects + "/records", body: `{"name":"Auto","updateMode":"autoFollow"}`, token: tokenA, status: 400, contains: []string{`"status":400`}},
 		{name: "project to autoFollow", method: http.MethodPatch, url: purl, body: `{"updateMode":"autoFollow"}`, token: tokenA, status: 404, contains: []string{`"status":404`}},
 		{name: "project rename", method: http.MethodPatch, url: purl, body: `{"name":"Board B"}`, token: tokenA, status: 200, contains: []string{`"name":"Board B"`}},
 		{name: "project create defaults", method: http.MethodPost, url: "/api/collections/" + Projects + "/records", body: `{"name":"New"}`, token: tokenA, status: 200,
@@ -330,6 +348,25 @@ func TestUT122UpdateModeSwitch(t *testing.T) {
 	if got := reload(t, app, Actions, queued.Id).GetString("result"); got != `{"reason":"updateModeManual"}` {
 		t.Errorf("result %s", got)
 	}
+	// An agent that read the mode before the switch can't queue or claim auto-pushes.
+	coll, err := app.FindCollectionByNameOrId(Actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := core.NewRecord(coll)
+	late.Load(map[string]any{"session": sessA.Id, "createdBy": a.Id, "kind": "push", "auto": true})
+	if err := app.Save(late); !errors.Is(err, ErrNotAutoFollow) {
+		t.Fatalf("auto action in a manual project: %v", err)
+	}
+	if _, err := app.DB().Update(Projects, dbx.Params{"updateMode": ModeManual}, dbx.HashExp{"id": other.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	claim := reload(t, app, Actions, otherProject.Id)
+	claim.Set("state", StateRunning)
+	if err := app.Save(claim); !errors.Is(err, ErrNotAutoFollow) {
+		t.Fatalf("claim of an auto action in a manual project: %v", err)
+	}
+
 	r := reload(t, app, Actions, running.Id)
 	r.Set("state", StateDone)
 	if err := app.Save(r); err != nil {
