@@ -290,7 +290,9 @@ func dropDefaults(node *sexpr.Node, parent *sexpr.Node) {
 }
 
 // Rule 7: only Reference and Value properties stay, with only position, layer and effects;
-// in_bom and on_board go. Everything else is rendered from the part's data.
+// in_bom and on_board go. Everything else is rendered from the part's data. ki_locked ("units
+// not interchangeable") is part of the symbol itself: only its presence counts, so it stays
+// as a bare (property "ki_locked").
 func keepProperties(root *sexpr.Node) {
 	removeChildren(root, func(child *sexpr.Node) bool {
 		switch sexpr.Head(child) {
@@ -298,11 +300,15 @@ func keepProperties(root *sexpr.Node) {
 			return true
 		case "property":
 			name := sexpr.Arg(child, 1)
-			return name != "Reference" && name != "Value"
+			return name != "Reference" && name != "Value" && name != "ki_locked"
 		}
 		return false
 	})
 	for _, property := range sexpr.Children(root, "property") {
+		if sexpr.Arg(property, 1) == "ki_locked" {
+			property.List = property.List[:2]
+			continue
+		}
 		kept := []*sexpr.Node{property.List[0], property.List[1]}
 		for _, child := range property.List[2:] {
 			switch sexpr.Head(child) {
