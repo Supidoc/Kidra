@@ -173,6 +173,9 @@ func TestUT48SymbolsFlattenedAndRenamed(t *testing.T) {
 			if strings.Contains(string(out), "extends") {
 				t.Error("not flattened")
 			}
+			if demorgan := strings.Contains(string(out), "(body_styles demorgan)"); demorgan != (c.name == "de morgan") {
+				t.Errorf("body_styles demorgan written: %v", demorgan)
+			}
 			var names []string
 			for _, match := range unitName.FindAllStringSubmatch(string(out), -1) {
 				names = append(names, match[1])
@@ -470,5 +473,28 @@ func TestNewPartGetsUUID(t *testing.T) {
 	root, err := sexpr.ParseOne(e.Symbol)
 	if err != nil || sexpr.Arg(sexpr.Children(root, "symbol")[0], 1) != e.Part.SymbolName {
 		t.Errorf("symbol name: %v", err)
+	}
+}
+
+// The same content in two roles (the datasheet also attached as other) stays two entries,
+// each with its own flags, as the data form keeps them: the export's kd1 is the own
+// version.
+func TestSameContentInTwoRoles(t *testing.T) {
+	f := newFixture(t, "kicad9")
+	f.own.Form.Files = append(f.own.Form.Files,
+		dataform.FileRef{Role: "other", Ref: "sha256:" + sha(datasheetPDF), Ext: "pdf", Redistributable: true})
+	e := f.build(t, export.Options{})
+	got, _ := writeAndCheck(t, e)
+	if want := ownVersion(t, f, fixtureModels(f)); got != want || e.Part.Hash.Data != want {
+		t.Errorf("export %s != own %s", got, want)
+	}
+	roles := map[string]bool{}
+	for _, file := range e.Part.Files {
+		if file.Hash == sha(datasheetPDF) {
+			roles[file.Role] = *file.Redistributable
+		}
+	}
+	if len(roles) != 2 || roles["datasheet"] || !roles["other"] {
+		t.Errorf("entries of the shared content: %v", roles)
 	}
 }

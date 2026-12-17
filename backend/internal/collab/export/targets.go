@@ -1,6 +1,7 @@
 package export
 
 import (
+	"io/fs"
 	"path"
 	"testing/fstest"
 
@@ -38,8 +39,11 @@ type Push struct {
 }
 
 // PushTargets returns the writes of a push. projectDir is the project folder relative to
-// the repository root ("" when the project is the repository root), with slashes.
-func (e Export) PushTargets(projectDir string) (Push, error) {
+// the repository root ("" when the project is the repository root), with slashes. checkout
+// is the working tree (repository root), or nil for an empty one: when the part has no
+// footprint any more, the part folder's footprint.kicad_mod and every footprint output of
+// the part (alias outputs included) that the checkout still has get delete targets.
+func (e Export) PushTargets(projectDir string, checkout fs.FS) (Push, error) {
 	kidra := path.Join(projectDir, ".kidra")
 	partJSON, err := e.PartFile()
 	if err != nil {
@@ -56,6 +60,19 @@ func (e Export) PushTargets(projectDir string) (Push, error) {
 	}}
 	if len(e.Footprint) > 0 {
 		push.Commit = append(push.Commit, writepath.Target{Path: path.Join(folder, partfile.FootprintFileName), New: e.Footprint})
+	} else {
+		gone := []string{path.Join(folder, partfile.FootprintFileName)}
+		for _, name := range generate.OutputNames(e.Part) {
+			gone = append(gone, path.Join(kidra, generate.KiCadDir, generate.FootprintPath(name)))
+		}
+		for _, name := range gone {
+			if checkout == nil {
+				break
+			}
+			if _, err := fs.Lstat(checkout, name); err == nil {
+				push.Commit = append(push.Commit, writepath.Target{Path: name, New: nil})
+			}
+		}
 	}
 	for _, name := range generate.SortedPaths(outputs) {
 		push.Commit = append(push.Commit, writepath.Target{Path: path.Join(kidra, generate.KiCadDir, name), New: outputs[name]})

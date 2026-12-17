@@ -71,6 +71,9 @@ func (r Report) Error() string {
 // extra file is listed with its path. The error is for failures to read the folders.
 func Validate(kidraDir string) (Report, error) {
 	report := Report{Parts: map[string][]partfile.Problem{}}
+	if err := checkFolder(kidraDir, true); err != nil {
+		return report, err
+	}
 	entries, err := os.ReadDir(filepath.Join(kidraDir, PartsDir))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return report, err
@@ -90,25 +93,57 @@ func Validate(kidraDir string) (Report, error) {
 	}
 
 	outputs, err := Generate(os.DirFS(kidraDir))
-	if err != nil {
+	var failed *PartsError
+	var keep []string
+	switch {
+	case errors.As(err, &failed):
+		for _, part := range failed.Parts {
+			report.Parts[part.Folder] = append(report.Parts[part.Folder],
+				partfile.Problem{Code: CodeGenerate, Message: part.Err.Error()})
+		}
+		keep = failed.Keep()
+	case err != nil:
 		report.Generate = err
 		return report, nil
 	}
-	report.Output, err = Compare(filepath.Join(kidraDir, KiCadDir), outputs)
+	diffs, err := Compare(filepath.Join(kidraDir, KiCadDir), outputs)
+	for _, diff := range diffs {
+		if !slices.Contains(keep, diff.Path) { // a failed part's outputs aren't judged
+			report.Output = append(report.Output, diff)
+		}
+	}
 	return report, err
 }
 
-// Compare lists the differences between outputs and the files in kicadDir.
+// CodeGenerate is the problem code of a part folder the generator can't use.
+const CodeGenerate = "generate"
+
+// Compare lists the differences between outputs and the files in kicadDir. An output
+// path held by a symlink or anything but a regular file counts as changed, unread. The
+// folders are checked as Write checks them.
 func Compare(kicadDir string, outputs map[string][]byte) ([]OutputDiff, error) {
+	if err := checkFolders(kicadDir); err != nil {
+		return nil, err
+	}
 	var diffs []OutputDiff
 	for _, name := range SortedPaths(outputs) {
-		current, err := os.ReadFile(filepath.Join(kicadDir, filepath.FromSlash(name)))
+		target := filepath.Join(kicadDir, filepath.FromSlash(name))
+		info, err := os.Lstat(target)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			diffs = append(diffs, OutputDiff{Path: name, Kind: DiffMissing})
+			continue
 		case err != nil:
 			return nil, err
-		case !bytes.Equal(current, outputs[name]):
+		case !info.Mode().IsRegular():
+			diffs = append(diffs, OutputDiff{Path: name, Kind: DiffChanged})
+			continue
+		}
+		current, err := os.ReadFile(target)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(current, outputs[name]) {
 			diffs = append(diffs, OutputDiff{Path: name, Kind: DiffChanged})
 		}
 	}

@@ -9,7 +9,9 @@ import (
 
 // kicadWritten lists files written by kicad-cli 10.0.8: the canonical form's upgraded
 // fixtures and testdata/printer/long_lists.kicad_mod (a footprint with a long point list,
-// a long layer list and a group with many members, upgraded with kicad-cli fp upgrade).
+// a long layer list and a group with many members, upgraded with kicad-cli fp upgrade),
+// and testdata/printer/escapes.kicad_sym (tab, newline, quote, backslash and non-ASCII
+// text, upgraded with kicad-cli sym upgrade).
 func kicadWritten(t *testing.T) []string {
 	t.Helper()
 	var files []string
@@ -18,6 +20,7 @@ func kicadWritten(t *testing.T) []string {
 		"../canon/testdata/kicad*/upgraded/fp.pretty/*.kicad_mod",
 		"../canon/testdata/kicad9/upgraded-twice/fp.pretty/*.kicad_mod",
 		"testdata/printer/*.kicad_mod",
+		"testdata/printer/*.kicad_sym",
 	} {
 		matches, err := filepath.Glob(pattern)
 		if err != nil {

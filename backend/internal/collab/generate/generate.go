@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"strings"
 
 	"kidra/internal/collab/dataform"
 	"kidra/internal/collab/partfile"
@@ -53,8 +54,9 @@ const KidraIDField = "Kidra ID"
 
 // Generate returns every output file of the project parts under kidraDir (the .kidra
 // folder), keyed by its path relative to .kidra/kicad/ with forward slashes. Parts are
-// processed in folder-name order. An unreadable or invalid part folder is an error naming
-// it; so are two parts or aliases that want the same symbol name.
+// processed in folder-name order. A part folder the generator can't use stops only that
+// part: the outputs of the others are returned together with a *PartsError naming each
+// failed part. Two parts or aliases that want the same symbol name stop everything.
 func Generate(kidraDir fs.FS) (map[string][]byte, error) {
 	entries, err := fs.ReadDir(kidraDir, PartsDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -65,11 +67,17 @@ func Generate(kidraDir fs.FS) (map[string][]byte, error) {
 	}
 	outputs := map[string][]byte{}
 	owner := map[string]string{} // symbol name → part id
+	var failed PartsError
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		part, files, err := partOutputs(kidraDir, entry.Name())
+		var partErr *PartError
+		if errors.As(err, &partErr) {
+			failed.Parts = append(failed.Parts, partErr)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +91,33 @@ func Generate(kidraDir fs.FS) (map[string][]byte, error) {
 			outputs[key] = content
 		}
 	}
+	if len(failed.Parts) > 0 {
+		return outputs, &failed
+	}
 	return outputs, nil
+}
+
+// PartsError lists the part folders Generate skipped.
+type PartsError struct {
+	Parts []*PartError
+}
+
+func (e *PartsError) Error() string {
+	messages := make([]string, len(e.Parts))
+	for i, part := range e.Parts {
+		messages[i] = part.Error()
+	}
+	return strings.Join(messages, "; ")
+}
+
+// Keep returns the output paths of the failed parts (as far as their part.json could be
+// read): Write keeps them, so a broken part doesn't lose its committed outputs.
+func (e *PartsError) Keep() []string {
+	var keep []string
+	for _, part := range e.Parts {
+		keep = append(keep, part.Paths...)
+	}
+	return keep
 }
 
 // Part returns the output files of one part folder (.kidra/parts/<id>), including its
@@ -124,14 +158,17 @@ func PartPaths(p partfile.Part, hasFootprint bool) []string {
 type PartError struct {
 	Folder string
 	Err    error
+	// Paths are the output paths the part would have, when its part.json was readable.
+	Paths []string
 }
 
 func (e *PartError) Error() string { return "part " + e.Folder + ": " + e.Err.Error() }
 func (e *PartError) Unwrap() error { return e.Err }
 
 func partOutputs(kidraDir fs.FS, folder string) (partfile.Part, map[string][]byte, error) {
+	var paths []string
 	fail := func(err error) (partfile.Part, map[string][]byte, error) {
-		return partfile.Part{}, nil, &PartError{Folder: folder, Err: err}
+		return partfile.Part{}, nil, &PartError{Folder: folder, Err: err, Paths: paths}
 	}
 	dir := path.Join(PartsDir, folder)
 	data, err := readLimited(kidraDir, path.Join(dir, partfile.FileName), partfile.MaxPartSize)
@@ -148,6 +185,7 @@ func partOutputs(kidraDir fs.FS, folder string) (partfile.Part, map[string][]byt
 	if part.ID != folder {
 		return fail(fmt.Errorf("folder name differs from id %s", part.ID))
 	}
+	paths = PartPaths(part, true)
 
 	symbolText, err := readLimited(kidraDir, path.Join(dir, partfile.SymbolFileName), partfile.MaxSymbolSize)
 	if err != nil {

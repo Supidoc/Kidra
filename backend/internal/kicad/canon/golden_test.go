@@ -84,3 +84,22 @@ func TestCanonicalTextHasNoNames(t *testing.T) {
 		}
 	}
 }
+
+// Rule 5 adds (body_styles demorgan) like kicad-cli's upgrade: a KiCad 6 De Morgan symbol
+// and its KiCad 10 upgrade hash alike.
+func TestGoldenDeMorganUpgradeKeepsHash(t *testing.T) {
+	original, err := Symbol(readFixture(t, "demorgan", "original", "power.kicad_sym"), "PWR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := Symbol(readFixture(t, "demorgan", "upgraded", "power.kicad_sym"), "PWR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.Hash != upgraded.Hash {
+		t.Errorf("hash changed on upgrade%s", diffHint(original.Text, upgraded.Text))
+	}
+	if !strings.Contains(string(original.Text), `("body_styles" "demorgan")`) {
+		t.Error("body_styles not added")
+	}
+}

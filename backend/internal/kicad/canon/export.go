@@ -33,5 +33,43 @@ func FlattenSymbol(library *sexpr.Node, name string) (*sexpr.Node, error) {
 // changes nothing more.
 func CurrentSyntax(node *sexpr.Node) {
 	legacySyntax(node, nil)
+	addBodyStyles(node)
 	moveEffectsHide(node)
+}
+
+// addBodyStyles is part of rule 5: a symbol with a unit of body style 2 (De Morgan) that
+// declares no body styles gets (body_styles demorgan), as kicad-cli's upgrade adds it to
+// KiCad 9 and older symbols. It goes after (power …) or else right after the name, where
+// KiCad 10 writes it.
+//
+// A bare (power) becomes (power global), also as the upgrade writes it.
+func addBodyStyles(symbol *sexpr.Node) {
+	if sexpr.Head(symbol) != "symbol" {
+		return
+	}
+	for _, power := range sexpr.Children(symbol, "power") {
+		if len(power.List) == 1 {
+			power.List = append(power.List, atom("global"))
+		}
+	}
+	if len(sexpr.Children(symbol, "body_styles")) > 0 {
+		return
+	}
+	demorgan := false
+	for _, unit := range sexpr.Children(symbol, "symbol") {
+		if match := unitSuffix.FindStringSubmatch(sexpr.Arg(unit, 1)); match != nil && match[2] == "2" {
+			demorgan = true
+		}
+	}
+	if !demorgan || len(symbol.List) < 2 {
+		return
+	}
+	at := 2
+	for i, child := range symbol.List {
+		if i >= 2 && sexpr.Head(child) == "power" {
+			at = i + 1
+		}
+	}
+	styles := &sexpr.Node{IsList: true, List: []*sexpr.Node{atom("body_styles"), atom("demorgan")}}
+	symbol.List = append(symbol.List[:at], append([]*sexpr.Node{styles}, symbol.List[at:]...)...)
 }

@@ -132,6 +132,7 @@ func canonical(node *sexpr.Node) Form {
 	dropMetadata(node)
 	neutralNames(node)
 	legacySyntax(node, nil)
+	addBodyStyles(node)
 	moveEffectsHide(node)
 	dropDefaults(node, nil)
 	keepProperties(node)

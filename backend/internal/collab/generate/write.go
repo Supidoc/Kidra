@@ -3,9 +3,11 @@ package generate
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -20,20 +22,29 @@ type Changes struct {
 
 // Write brings kicadDir (the .kidra/kicad folder) in line with outputs: each output that
 // differs from the file on disk is written by an atomic rename, an unchanged one is left
-// alone, and every file in the two output folders that no output names any more is
-// deleted. Generating twice therefore leaves git status clean. It is the full
+// alone, and every regular output file in the two output folders that no output names
+// any more is deleted, except the paths in keep (the outputs of parts Generate skipped,
+// PartsError.Keep). Generating twice therefore leaves git status clean. It is the full
 // regeneration of kidra project generate, run outside the write journal.
-func Write(kicadDir string, outputs map[string][]byte) (Changes, error) {
+//
+// .kidra, .kidra/kicad and the output folders must be real folders: a symlink or a file
+// in their place is refused before anything is written.
+func Write(kicadDir string, outputs map[string][]byte, keep ...string) (Changes, error) {
 	var changes Changes
+	if err := checkFolders(kicadDir); err != nil {
+		return changes, err
+	}
 	for _, name := range SortedPaths(outputs) {
 		if err := checkOutputPath(name); err != nil {
 			return changes, err
 		}
 		target := filepath.Join(kicadDir, filepath.FromSlash(name))
-		current, err := os.ReadFile(target)
-		if err == nil && bytes.Equal(current, outputs[name]) {
-			continue
+		if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() {
+			if current, err := os.ReadFile(target); err == nil && bytes.Equal(current, outputs[name]) {
+				continue
+			}
 		}
+		// A symlink in an output's place is replaced by the rename, never followed.
 		if err := writepath.WriteFileAtomic(target, outputs[name], false); err != nil {
 			return changes, err
 		}
@@ -44,6 +55,9 @@ func Write(kicadDir string, outputs map[string][]byte) (Changes, error) {
 		return changes, err
 	}
 	for _, name := range stale {
+		if slices.Contains(keep, name) {
+			continue
+		}
 		if err := os.Remove(filepath.Join(kicadDir, filepath.FromSlash(name))); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return changes, err
 		}
@@ -52,9 +66,16 @@ func Write(kicadDir string, outputs map[string][]byte) (Changes, error) {
 	return changes, nil
 }
 
-// Stale returns the files in the two output folders of kicadDir that outputs doesn't
-// name, sorted. Files elsewhere in .kidra/kicad/ are never touched.
+// tempFile matches writepath.WriteFileAtomic's temp files.
+var tempFile = regexp.MustCompile(`^\.kidra-.*\.tmp$`)
+
+// Stale returns the regular output files (*.kicad_sym in the symbol folder, *.kicad_mod in
+// the footprint folder) of kicadDir that outputs doesn't name, sorted. Symlinks, folders,
+// other files and Kidra's own temp files are never listed.
 func Stale(kicadDir string, outputs map[string][]byte) ([]string, error) {
+	if err := checkFolders(kicadDir); err != nil {
+		return nil, err
+	}
 	var stale []string
 	for _, dir := range []string{SymbolDir, FootprintDir} {
 		entries, err := os.ReadDir(filepath.Join(kicadDir, dir))
@@ -66,7 +87,7 @@ func Stale(kicadDir string, outputs map[string][]byte) ([]string, error) {
 		}
 		for _, entry := range entries {
 			name := dir + "/" + entry.Name()
-			if entry.IsDir() || strings.HasPrefix(entry.Name(), ".kidra-") {
+			if !entry.Type().IsRegular() || tempFile.MatchString(entry.Name()) || checkOutputPath(name) != nil {
 				continue
 			}
 			if _, ok := outputs[name]; !ok {
@@ -76,6 +97,36 @@ func Stale(kicadDir string, outputs map[string][]byte) ([]string, error) {
 	}
 	slices.Sort(stale)
 	return stale, nil
+}
+
+// checkFolders refuses a symlink or non-folder at .kidra (the parent of kicadDir),
+// .kidra/kicad or one of the output folders. Missing folders below .kidra are fine.
+func checkFolders(kicadDir string) error {
+	if err := checkFolder(filepath.Dir(kicadDir), true); err != nil {
+		return err
+	}
+	for _, dir := range []string{kicadDir, filepath.Join(kicadDir, SymbolDir), filepath.Join(kicadDir, FootprintDir)} {
+		if err := checkFolder(dir, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ErrNotFolder: a symlink or a file where Kidra expects a folder.
+var ErrNotFolder = errors.New("not a real folder (a symlink or a file)")
+
+func checkFolder(dir string, mustExist bool) error {
+	info, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !mustExist:
+		return nil
+	case err != nil:
+		return err
+	case !info.IsDir():
+		return fmt.Errorf("%s: %w", dir, ErrNotFolder)
+	}
+	return nil
 }
 
 // checkOutputPath accepts only <SymbolDir>/<name>.kicad_sym and <FootprintDir>/<name>.kicad_mod.

@@ -283,3 +283,31 @@ func TestUT47UT103FieldsLikeHTTPAPI(t *testing.T) {
 		}
 	}
 }
+
+// The datasheet's content attached a second time as another kind (role other, its own
+// redistributable flag): the export's kd1 still equals ownform.Version.
+func TestSameContentTwoRolesMatchesOwnVersion(t *testing.T) {
+	app := migratedApp(t)
+	repo := libraryRepo(t)
+	fixtures := seed(t, app)
+	copyOf := newRecord(t, app, "attachments", map[string]any{"name": "Manual", "kind": "reference-manual",
+		"file": newFile(t, datasheetPDF, "manual.pdf"), "contentHash": sha(datasheetPDF), "redistributable": true})
+	fixtures.resistor.Set("attachments", append(fixtures.resistor.GetStringSlice("attachments"), copyOf.Id))
+	if err := app.SaveNoValidate(fixtures.resistor); err != nil {
+		t.Fatal(err)
+	}
+	e, own := exportRecord(t, app, repo, fixtures.resistor)
+	folder, _ := writeAndCheck(t, e)
+	if folder != own || e.Part.Hash.Data != own {
+		t.Errorf("folder %s, part.json %s, own version %s", folder, e.Part.Hash.Data, own)
+	}
+	count := 0
+	for _, file := range e.Part.Files {
+		if file.Hash == sha(datasheetPDF) {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Errorf("%d entries for the shared content, want 2", count)
+	}
+}

@@ -130,7 +130,7 @@ func (e Entry) Text() string {
 // yet) gives a new table of the kind. An entry with the same name and URI leaves src
 // unchanged; the same name with another URI is a *ConflictError. The new row goes after
 // the table's last element, indented like the last row, before the closing parenthesis;
-// every other byte stays as it was.
+// every other byte stays as it was. A table with CRLF line endings keeps them.
 func Ensure(src []byte, kind Kind, entry Entry) ([]byte, bool, error) {
 	if strings.TrimSpace(string(src)) == "" {
 		text := "(" + string(kind) + "\n\t(version " + TableVersion + ")\n\t" + entry.Text() + "\n)\n"
@@ -161,7 +161,11 @@ func Ensure(src []byte, kind Kind, entry Entry) ([]byte, bool, error) {
 	} else if len(root.List) > 1 {
 		indent = lineIndent(src, root.List[1].Start, indent)
 	}
-	edit := sexpr.Edit{Start: last.End, End: last.End, Text: "\n" + indent + entry.Text()}
+	newline := "\n"
+	if strings.Contains(string(src), "\r\n") {
+		newline = "\r\n" // keep the table's line endings
+	}
+	edit := sexpr.Edit{Start: last.End, End: last.End, Text: newline + indent + entry.Text()}
 	out, err := sexpr.ApplyEdits(src, []sexpr.Edit{edit})
 	if err != nil {
 		return nil, false, err

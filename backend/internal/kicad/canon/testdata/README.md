@@ -12,3 +12,6 @@
 
 The KiCad libraries are licensed under CC-BY-SA 4.0 with the KiCad libraries exception;
 see https://www.kicad.org/libraries/license/.
+- `demorgan/original/power.kicad_sym`: a KiCad 6 power symbol with a De Morgan body
+  style (unit `PWR_1_2`); `demorgan/upgraded/` holds it after `kicad-cli sym upgrade
+  --force` with KiCad 10.0.8, which adds `(body_styles demorgan)`.

@@ -23,9 +23,23 @@ func Format(node *Node) []byte {
 // FormatAtom returns the text of an atom as Format writes it.
 func FormatAtom(node *Node) string {
 	if node.Quoted || needsQuotes(node.Atom) {
-		return Quote(node.Atom)
+		return QuoteFile(node.Atom)
 	}
 	return node.Atom
+}
+
+// QuoteFile quotes s as KiCad writes strings into its files: like Quote, but a tab stays
+// a raw tab (kicad-cli 10 writes tabs unescaped; newlines and carriage returns escaped).
+func QuoteFile(s string) string {
+	var builder strings.Builder
+	for i, part := range strings.Split(s, "\t") {
+		quoted := Quote(part)
+		if i > 0 {
+			builder.WriteByte('\t')
+		}
+		builder.WriteString(quoted[1 : len(quoted)-1])
+	}
+	return `"` + builder.String() + `"`
 }
 
 func needsQuotes(s string) bool {

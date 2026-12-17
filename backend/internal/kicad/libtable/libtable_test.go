@@ -70,3 +70,15 @@ func TestEnsureConflictReported(t *testing.T) {
 		t.Error("a sym-lib-table accepted as fp-lib-table")
 	}
 }
+
+// A table with CRLF line endings (a Windows checkout) keeps them.
+func TestEnsureKeepsCRLF(t *testing.T) {
+	src := "(sym_lib_table\r\n\t(version 7)\r\n\t(lib (name \"a\") (type \"KiCad\") (uri \"b\") (options \"\") (descr \"\"))\r\n)\r\n"
+	out, _, err := Ensure([]byte(src), Symbol, kidra)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(out), "\n") != strings.Count(string(out), "\r\n") || strings.Count(string(out), "\r\n") != 5 {
+		t.Errorf("line endings: %q", out)
+	}
+}

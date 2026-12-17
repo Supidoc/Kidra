@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"kidra/internal/collab/dataform"
 	"kidra/internal/collab/export"
 	"kidra/internal/collab/export/exporttest"
 	"kidra/internal/collab/generate"
@@ -57,7 +58,7 @@ func TestUT105PushCommitsOnlyThePart(t *testing.T) {
 	f.own.Form.Kidra.Description = "Thick film resistor, AEC-Q200"
 	existing := a.Part
 	pushed := f.build(t, export.Options{Existing: &existing})
-	push, err := pushed.PushTargets("")
+	push, err := pushed.PushTargets("", os.DirFS(repo))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +92,72 @@ func TestUT105PushCommitsOnlyThePart(t *testing.T) {
 	for _, target := range push.Commit {
 		if strings.Contains(target.Path, "/files/local/") {
 			t.Errorf("local file %s in the commit", target.Path)
+		}
+	}
+}
+
+// A push after the own part lost its footprint deletes the folder's footprint.kicad_mod
+// and every footprint output of the part, alias outputs included; validate passes after.
+func TestPushAfterFootprintRemoved(t *testing.T) {
+	isolateGit(t)
+	repo := t.TempDir()
+	runGit(t, repo, "init", "--quiet", "--initial-branch=main")
+	runGit(t, repo, "config", "user.name", "test")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	kidra := filepath.Join(repo, ".kidra")
+
+	f := newFixture(t, "kicad9")
+	first := f.build(t, export.Options{})
+	first.Part.Aliases = []string{"11111111-2222-4333-8444-555555555555"} // in no hash
+	if _, err := exporttest.WriteFolder(kidra, first); err != nil {
+		t.Fatal(err)
+	}
+	outputs, err := generate.Generate(os.DirFS(kidra))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := generate.Write(filepath.Join(kidra, "kicad"), outputs); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "--quiet", "-m", "part")
+
+	f.own.Footprint = export.Element{}
+	f.own.Form.Files = slices.DeleteFunc(f.own.Form.Files, func(r dataform.FileRef) bool { return r.Role == "3d-model" })
+	existing := first.Part
+	second := f.build(t, export.Options{Existing: &existing})
+	push, err := second.PushTargets("", os.DirFS(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deleted []string
+	for _, target := range push.Commit {
+		if target.New == nil {
+			deleted = append(deleted, target.Path)
+		}
+	}
+	want := []string{
+		".kidra/parts/" + first.Part.ID + "/footprint.kicad_mod",
+		".kidra/kicad/kidra-prj.pretty/8f3c1e2a5b7d.kicad_mod",
+		".kidra/kicad/kidra-prj.pretty/111111112222.kicad_mod",
+	}
+	if !slices.Equal(deleted, want) {
+		t.Errorf("deleted %v\nwant %v", deleted, want)
+	}
+	head := runGit(t, repo, "rev-parse", "HEAD")
+	if _, err := (&writepath.Writer{}).Write(context.Background(), writepath.Request{Repo: repo, Branch: "refs/heads/main", Head: head,
+		Targets: push.Commit, Commit: &writepath.CommitSpec{Message: "kidra: push"}}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	report, err := generate.Validate(kidra)
+	if err != nil || !report.OK() {
+		t.Errorf("validate after the push: %v\n%s", err, report.Error())
+	}
+	// Without the files in the checkout, no delete targets.
+	push, _ = second.PushTargets("", os.DirFS(repo))
+	for _, target := range push.Commit {
+		if target.New == nil {
+			t.Errorf("delete target %s for a missing file", target.Path)
 		}
 	}
 }

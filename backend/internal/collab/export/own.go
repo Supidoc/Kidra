@@ -49,18 +49,23 @@ func buildOwn(own OwnPart, src Sources, symbolName string) (content, error) {
 		return content{}, err
 	}
 
-	seen := map[string]bool{} // data form refs already listed
+	// Entries are de-duplicated by their whole data form entry (role, ref, ext,
+	// redistributable, source URL), as dataform.Canonical does: the same content in two
+	// roles, or with two flags, stays two entries.
+	seen := map[dataform.FileRef]bool{}
 	add := func(file partfile.File) {
-		ref := dataform.Ref(file)
-		if !seen[ref] {
-			seen[ref] = true
+		key := dataform.FileRefOf(file)
+		if !seen[key] {
+			seen[key] = true
 			result.files = append(result.files, file)
 		}
 	}
-	privateRedistributable := map[string]bool{}
+	// Private models the own form lists come from there, with the flag ownform found; the
+	// footprint adds only those it doesn't list.
+	privateInForm := map[string]bool{}
 	for _, file := range own.Form.Files {
 		if source, ok := strings.CutPrefix(file.Ref, dataform.RefPath); ok && strings.HasPrefix(source, partfile.SourcePrivate) {
-			privateRedistributable[source] = privateRedistributable[source] || file.Redistributable
+			privateInForm[source] = true
 		}
 	}
 
@@ -71,9 +76,12 @@ func buildOwn(own OwnPart, src Sources, symbolName string) (content, error) {
 		}
 		result.footprint = footprint
 		for _, modelPath := range models {
-			file, data, err := modelFile(src, modelPath, privateRedistributable)
+			file, data, err := modelFile(src, modelPath, privateInForm)
 			if err != nil {
 				return content{}, err
+			}
+			if file.Role == "" { // listed by the own form
+				continue
 			}
 			if data != nil {
 				result.contents[file.Hash] = data
@@ -83,7 +91,7 @@ func buildOwn(own OwnPart, src Sources, symbolName string) (content, error) {
 	}
 
 	for _, ref := range own.Form.Files {
-		file, data, err := attachmentFile(src, ref, privateRedistributable)
+		file, data, err := attachmentFile(src, ref)
 		if err != nil {
 			return content{}, err
 		}
@@ -99,8 +107,8 @@ func buildOwn(own OwnPart, src Sources, symbolName string) (content, error) {
 }
 
 // modelFile returns the files[] entry of a footprint model path and, for a library or
-// private model, its content.
-func modelFile(src Sources, modelPath string, privateRedistributable map[string]bool) (partfile.File, []byte, error) {
+// private model, its content. A private model in privateInForm returns an empty entry.
+func modelFile(src Sources, modelPath string, privateInForm map[string]bool) (partfile.File, []byte, error) {
 	source, err := dataform.ModelSource(src.Resolver, modelPath)
 	if err != nil {
 		return partfile.File{}, nil, fmt.Errorf("3D model %q: %w", modelPath, err)
@@ -126,7 +134,10 @@ func modelFile(src Sources, modelPath string, privateRedistributable map[string]
 		yes := true
 		return partfile.File{Role: partfile.Role3DModel, Source: source, Hash: sha(data), Ext: ext, Redistributable: &yes}, data, nil
 	default: // private
-		return privateModel(src, source, privateRedistributable[source], modelPath)
+		if privateInForm[source] {
+			return partfile.File{}, nil, nil
+		}
+		return privateModel(src, source, false, modelPath)
 	}
 }
 
@@ -148,7 +159,7 @@ func privateModel(src Sources, source string, redistributable bool, name string)
 
 // attachmentFile returns the files[] entry of an own data form attachment and its
 // content, or nil for a footprint model (listed from the footprint itself).
-func attachmentFile(src Sources, ref dataform.FileRef, privateRedistributable map[string]bool) (*partfile.File, []byte, error) {
+func attachmentFile(src Sources, ref dataform.FileRef) (*partfile.File, []byte, error) {
 	redistributable := ref.Redistributable
 	switch {
 	case strings.HasPrefix(ref.Ref, dataform.RefPath):
@@ -156,7 +167,7 @@ func attachmentFile(src Sources, ref dataform.FileRef, privateRedistributable ma
 		if !strings.HasPrefix(source, partfile.SourcePrivate) {
 			return nil, nil, nil
 		}
-		file, data, err := privateModel(src, source, privateRedistributable[source], source)
+		file, data, err := privateModel(src, source, redistributable, source)
 		return &file, data, err
 	case strings.HasPrefix(ref.Ref, dataform.RefURL):
 		return &partfile.File{Role: ref.Role, SourceURL: ref.SourceURL}, nil, nil
