@@ -209,7 +209,8 @@ new ones. Producers call `notify.Raise`, and `Resolve` / `ResolveMissing(prefix,
 problem is gone; a resolved notice that comes back is reopened and unread again, as is one whose
 severity rises. They log notify errors and never fail because of them. Today's producers are the
 library sync (`library/notices.go`: `sync:parse:`, `sync:duplicate:`, `sync:pull`, `sync:render:`,
-`sync:changes:`), footprints whose 3D model can't be found (`library/modelnotices.go`:
+`sync:changes:`, and `sync:legacy:` per footprint library with footprints in the KiCad 5 format,
+which projects can't share until they are re-saved), footprints whose 3D model can't be found (`library/modelnotices.go`:
 `sync:model:`, re-checked after each parse and on every 3D model upload; also a
 `${KICAD<n>_3DMODEL_DIR}` model that is only in the library repository, since projects treat
 those as stock and don't share them; `system:stock-models` when

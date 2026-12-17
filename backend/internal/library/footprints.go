@@ -30,6 +30,17 @@ func parseFootprintLibraries(manager *gitrepo.Manager, app core.App, renderAvail
 	}
 	issues := readIssues{failures: failures}
 	report.addIssues(issues)
+	for _, library := range libraries {
+		for _, footprint := range library.Footprints {
+			if footprint.Legacy {
+				if report.legacy == nil {
+					report.legacy = map[string][]string{}
+				}
+				dir := path.Join("footprints", library.DirName)
+				report.legacy[dir] = append(report.legacy[dir], footprint.Name)
+			}
+		}
+	}
 	return updateFootprintLibrariesInDatabase(app, libraries, issues.failedNames(), renderAvailable, &report.footprints)
 }
 

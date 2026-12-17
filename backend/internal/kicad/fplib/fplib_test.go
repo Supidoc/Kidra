@@ -55,3 +55,22 @@ func TestParseFootprint(t *testing.T) {
 		t.Errorf("unquoted pad / no model: %+v %v", noModel, err)
 	}
 }
+
+func TestLegacyFormat(t *testing.T) {
+	cases := map[string]bool{
+		`(module "A" (layer F.Cu))`:                         true,
+		`(footprint "A" (layer "F.Cu"))`:                    true, // no version
+		`(footprint "A" (version 20210424) (layer "F.Cu"))`: true,
+		`(footprint "A" (version 20211014) (layer "F.Cu"))`: false,
+		`(footprint "A" (version 20260206) (layer "F.Cu"))`: false,
+	}
+	for content, want := range cases {
+		footprint, err := ParseFootprint("A.kicad_mod", []byte(content))
+		if err != nil {
+			t.Fatal(content, err)
+		}
+		if footprint.Legacy != want {
+			t.Errorf("%s: Legacy = %v, want %v", content, footprint.Legacy, want)
+		}
+	}
+}
