@@ -70,6 +70,10 @@ func readFolders(ctx context.Context, repo history.Repo, h *history.History) (ma
 	if err != nil {
 		return nil, err
 	}
+	ignored, err := ignoredFiles(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
 
 	cache := versionCache{file: filepath.Join(h.GitDir(), "kidra", "cache", "versions")}
 	newEntries := map[string]string{}
@@ -82,8 +86,19 @@ func readFolders(ctx context.Context, repo history.Repo, h *history.History) (ma
 		} else {
 			f.state = status.Uncommitted
 		}
-		key := cacheKey(f.tree)
-		if f.tree != "" {
+		if files := ignored[id]; len(files) > 0 {
+			// git leaves ignored files out of the tree id (so the cache can't see them
+			// change) and out of every commit (so the part could never be shared).
+			f.state = status.Invalid
+			for _, name := range files {
+				f.problems = append(f.problems, partfile.Problem{Code: CodeIgnoredFile, Path: name,
+					Message: name + " is ignored by git (.gitignore or info/exclude), so it is never committed or shared"})
+			}
+			continue
+		}
+		key := cacheKey(id, f.tree)
+		cacheable := f.tree != "" && !strings.ContainsAny(id, " \t\n")
+		if cacheable {
 			if v, ok := cache.get(key); ok {
 				if d, p, ok := strings.Cut(v, " "); ok {
 					f.version = status.Version{Data: d, Display: p}
@@ -103,7 +118,7 @@ func readFolders(ctx context.Context, repo history.Repo, h *history.History) (ma
 			continue
 		}
 		f.version = status.Version{Data: part.Hash.Data, Display: part.Hash.Display}
-		if f.tree != "" {
+		if cacheable {
 			newEntries[key] = part.Hash.Data + " " + part.Hash.Display
 		}
 	}
@@ -111,10 +126,33 @@ func readFolders(ctx context.Context, repo history.Repo, h *history.History) (ma
 	return folders, nil
 }
 
-// cacheKey ties a cached version to the tree id and to the part format and data form
-// version, so a Kidra upgrade that changes either doesn't reuse old results.
-func cacheKey(tree string) string {
-	return fmt.Sprintf("f%d.d%d.%s", partfile.Format, dataform.Version, tree)
+// CodeIgnoredFile is the problem code of a part folder holding a file git ignores.
+const CodeIgnoredFile = "ignored-file"
+
+// cacheKey ties a cached version to the folder name, the tree id and the part format
+// and data form version. The folder name is in the key because validation checks it
+// against part.json's id: the same tree under another folder name (a copied folder)
+// must be validated again, not served another part's version. A Kidra upgrade that
+// changes the format or the data form doesn't reuse old results.
+func cacheKey(id, tree string) string {
+	return fmt.Sprintf("f%d.d%d.%s.%s", partfile.Format, dataform.Version, id, tree)
+}
+
+// ignoredFiles lists, per part folder, the files in it that git ignores, with one
+// ls-files call for all folders.
+func ignoredFiles(ctx context.Context, repo history.Repo) (map[string][]string, error) {
+	out, err := repo.Git(ctx, history.Call{}, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+		"--", history.PartsDir+"/")
+	if err != nil {
+		return nil, fmt.Errorf("ls-files: %w", err)
+	}
+	files := map[string][]string{}
+	for p := range strings.SplitSeq(string(out), "\x00") {
+		if id := partIDOf(p); id != "" {
+			files[id] = append(files[id], strings.TrimPrefix(p, history.PartsDir+"/"+id+"/"))
+		}
+	}
+	return files, nil
 }
 
 // partID returns the part folder id of a repository path under .kidra/parts.

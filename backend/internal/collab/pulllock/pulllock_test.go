@@ -164,3 +164,32 @@ func TestUT44PullLock(t *testing.T) {
 		t.Fatalf("after the pull: %v", err)
 	}
 }
+
+// Master-data deletes are never locked: deleting a manufacturer clears the relation on
+// a locked part through PocketBase's cascade save, which passes. Clearing the relation
+// by hand is still refused.
+func TestMasterDataDeleteNotLocked(t *testing.T) {
+	pulls := fakePulls{}
+	app := newApp(t, pulls)
+	man := create(t, app, "manufacturers", map[string]any{"name": "Yageo"})
+	man2 := create(t, app, "manufacturers", map[string]any{"name": "Vishay"})
+	tag := create(t, app, "tags", map[string]any{"name": "smd"})
+	x := create(t, app, "parts", map[string]any{"description": "10k", "manufacturer": man.Id, "tags": []string{tag.Id}})
+	y := create(t, app, "parts", map[string]any{"description": "22k", "manufacturer": man2.Id})
+	pulls[x.Id] = Pending{Action: "act1", Project: "Board A"}
+	pulls[y.Id] = Pending{Action: "act2", Project: "Board A"}
+
+	if err := app.Delete(reload(t, app, "manufacturers", man.Id)); err != nil {
+		t.Fatalf("manufacturer delete: %v", err)
+	}
+	if got := reload(t, app, "parts", x.Id).GetString("manufacturer"); got != "" {
+		t.Fatalf("manufacturer still %q", got)
+	}
+	if err := app.Delete(reload(t, app, "tags", tag.Id)); err != nil {
+		t.Fatalf("tag delete: %v", err)
+	}
+
+	r := reload(t, app, "parts", y.Id)
+	r.Set("manufacturer", "")
+	wantLocked(t, app.SaveNoValidate(r), "clearing an existing manufacturer")
+}

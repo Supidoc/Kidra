@@ -239,3 +239,60 @@ func TestVersionCache(t *testing.T) {
 		t.Fatalf("staged: %v", en.Input.FolderState)
 	}
 }
+
+// A copy of a part folder under another part's name has the same tree id, but its
+// part.json id doesn't match the folder: it must be validated again (Invalid), not
+// served the first part's cached version.
+func TestCacheKeyHasFolderName(t *testing.T) {
+	const otherID = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+	e := newEnv(t)
+	v := e.r.writePart("10k")
+	e.r.commit("part")
+	e.opt.Mappings = append(e.opt.Mappings, Mapping{ID: "m2", ProjectPartID: otherID, OwnPartID: "own2"})
+	e.own["own1"] = Own{Exists: true, Active: true, Version: v.Data}
+	e.own["own2"] = Own{Exists: true, Active: true, Version: "kd1:other"}
+	e.collect() // caches the first part's tree
+
+	src := filepath.Join(e.r.dir, filepath.FromSlash(folder))
+	dst := filepath.Join(e.r.dir, ".kidra", "parts", otherID)
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := Collect(ctx, e.opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, en := range snap.Entries {
+		switch en.MappingID {
+		case "m1":
+			wantStatus(t, en, status.InSync)
+		case "m2":
+			wantStatus(t, en, status.InvalidStatus)
+			if en.Input.Project != nil || len(en.Problems) == 0 {
+				t.Fatalf("copy: project %+v, problems %+v", en.Input.Project, en.Problems)
+			}
+		}
+	}
+}
+
+// A part file git ignores is left out of the tree id, so the cache couldn't see it
+// change, and it would never be committed: the folder is Invalid.
+func TestIgnoredPartFile(t *testing.T) {
+	e := newEnv(t)
+	v := e.r.writePart("10k")
+	e.r.commit("part")
+	e.own["own1"] = Own{Exists: true, Active: true, Version: v.Data}
+	wantStatus(t, e.collect(), status.InSync) // fills the cache
+
+	e.r.write(".git/info/exclude", "*.kicad_sym\n")
+	e.r.git("rm", "-q", "--cached", folder+"/symbol.kicad_sym")
+	e.r.commit("symbol now ignored")
+	en := e.collect()
+	wantStatus(t, en, status.InvalidStatus)
+	if len(en.Problems) != 1 || en.Problems[0].Code != CodeIgnoredFile || en.Problems[0].Path != "symbol.kicad_sym" {
+		t.Fatalf("problems %+v", en.Problems)
+	}
+	// An ignored file nobody tracked yet (the reviewer's case) is caught the same way.
+	e.r.write(folder+"/symbol.kicad_sym", "(kicad_symbol_lib (version 20241209) (generator \"x\"))\n")
+	wantStatus(t, e.collect(), status.InvalidStatus)
+}

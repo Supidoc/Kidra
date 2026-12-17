@@ -27,7 +27,9 @@ type OwnSource interface {
 
 // OwnCache implements OwnVersions over an OwnSource, computing an own version only when
 // the part id, its record version or the library commit changed (module 2, "Own
-// version"). It is safe for concurrent use.
+// version"). It relies on A5 bumping the record version on every change of a field
+// ownform reads, on the part or on any record the part reaches; a change A5 misses
+// leaves a stale own version here. It is safe for concurrent use.
 type OwnCache struct {
 	Source OwnSource
 

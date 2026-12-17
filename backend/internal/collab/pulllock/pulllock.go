@@ -14,6 +14,8 @@ package pulllock
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -88,7 +90,11 @@ func RegisterPullLock(app core.App, pulls PendingPulls) {
 	app.OnRecordUpdate("parts").Bind(&hook.Handler[*core.RecordEvent]{
 		Priority: lockPriority,
 		Func: func(e *core.RecordEvent) error {
-			if exportedChanged(e.Record) {
+			changed, err := exportedChanged(e.App, e.Record)
+			if err != nil {
+				return err
+			}
+			if changed {
 				if err := l.check(e, e.Record.Id); err != nil {
 					return err
 				}
@@ -150,18 +156,54 @@ func (l *lock) check(e *core.RecordEvent, partID string) error {
 	return &LockedError{Part: partID, Project: p.Project}
 }
 
-// exportedChanged reports whether the save changes an exported field.
-func exportedChanged(r *core.Record) bool {
+// exportedChanged reports whether the save changes an exported field. A change that
+// only drops relation ids whose target record no longer exists doesn't count: that is
+// PocketBase clearing the relation after a master-data delete (the cascade save runs
+// in the delete's transaction after the target row is gone), and master-data changes
+// are never locked. A direct edit that clears a relation to an existing record counts.
+func exportedChanged(app core.App, r *core.Record) (bool, error) {
 	orig := r.Original()
-	for _, f := range ExportedPartFields {
-		if r.Collection().Fields.GetByName(f) == nil {
+	for _, name := range ExportedPartFields {
+		field := r.Collection().Fields.GetByName(name)
+		if field == nil || equalValues(r.Get(name), orig.Get(name)) {
 			continue
 		}
-		if !equalValues(r.Get(f), orig.Get(f)) {
-			return true
+		rel, ok := field.(*core.RelationField)
+		if !ok {
+			return true, nil
+		}
+		dangling, err := onlyDanglingRemoved(app, rel, orig.GetStringSlice(name), r.GetStringSlice(name))
+		if err != nil {
+			return false, err
+		}
+		if !dangling {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
+}
+
+// onlyDanglingRemoved reports whether after is before minus ids whose records don't
+// exist (in app's transaction).
+func onlyDanglingRemoved(app core.App, rel *core.RelationField, before, after []string) (bool, error) {
+	for _, id := range after {
+		if !slices.Contains(before, id) {
+			return false, nil // something added
+		}
+	}
+	for _, id := range before {
+		if slices.Contains(after, id) {
+			continue
+		}
+		_, err := app.FindRecordById(rel.CollectionId, id)
+		if err == nil {
+			return false, nil // removed a record that still exists
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func equalValues(a, b any) bool {
