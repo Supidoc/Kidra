@@ -125,6 +125,15 @@ func TestRelatedChangesBumpParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("attachment file")
+	// The other fields the exported part data reads count too.
+	for field, value := range map[string]any{"kind": "other", "url": "https://example.com/b.txt", "redistributable": true} {
+		att = mustFind(t, app, "attachments", att.Id)
+		att.Set(field, value)
+		if err := app.SaveNoValidate(att); err != nil {
+			t.Fatal(field, err)
+		}
+		check("attachment " + field)
+	}
 
 	if err := app.Delete(mustFind(t, app, "ratings", rating.Id)); err != nil {
 		t.Fatal(err)
