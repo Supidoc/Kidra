@@ -9,25 +9,29 @@ import (
 	"kidra/internal/kicad/sexpr"
 )
 
-// keptProperties are symbol properties kept although no field names them: Reference, and
-// ki_locked, which is no field but KiCad's flag for units that can't be swapped.
-var keptProperties = map[string]bool{"reference": true, "ki_locked": true}
-
-// applyFields rebuilds the symbol's properties from the part (in place): names and values
-// from dataform.ExpectedFields (so a hand-edited field value never reaches KiCad), each
-// field's visibility from kicad.fields (the builder's default for a field kicad.fields
-// lacks). A field whose name matches an existing property (case-insensitive, as KiCad
-// matches) replaces its text and hide and keeps position and effects; a new one is added
-// at (at 0 0 0) with font size 1.27. Other properties are removed, except Reference and
-// ki_locked. A hidden Kidra ID property holds the part id; in_bom and on_board follow
-// kidra.excludeFromBom and kidra.excludeFromBoard.
+// applyFields rebuilds the symbol's properties from the part (in place), copying nothing
+// from symbol.kicad_sym that the data hash doesn't cover, so a hand edit there can't
+// change the output unnoticed:
+//
+//   - Reference: text kidra.designator ("U" when empty), shown unless the designator
+//     starts with "#" (KiCad's power and virtual symbols); position, layer and effects
+//     from the symbol (canonical-form rule 7 hashes them).
+//   - Value: text and visibility from kicad.fields; position, layer and effects from the
+//     symbol (hashed too).
+//   - Every other field (names and values from dataform.ExpectedFields, visibility from
+//     kicad.fields or the builder's default) and the hidden Kidra ID property (the part
+//     id) are generated: (at 0 0 0), font size 1.27, no other attribute.
+//   - ki_locked (units not interchangeable) is kept as a generated empty property when the
+//     symbol has it. Every other property of the symbol is dropped.
+//
+// in_bom and on_board follow kidra.excludeFromBom and kidra.excludeFromBoard. Property
+// names match case-insensitively, as in KiCad.
 func applyFields(symbol *sexpr.Node, p partfile.Part, hasFootprint bool) {
 	visible := map[string]bool{}
 	for _, field := range p.KiCad.Fields {
 		visible[field.Name] = field.Visible
 	}
 	existing := map[string]*sexpr.Node{}
-	var kept []*sexpr.Node
 	insertAt := -1
 	var rest []*sexpr.Node
 	for _, child := range symbol.List {
@@ -42,31 +46,33 @@ func applyFields(symbol *sexpr.Node, p partfile.Part, hasFootprint bool) {
 		if _, seen := existing[name]; !seen {
 			existing[name] = child
 		}
-		if keptProperties[name] {
-			kept = append(kept, child)
-		}
 	}
 	if insertAt < 0 {
 		insertAt = firstIndex(rest, "symbol", len(rest))
 	}
 
 	var properties []*sexpr.Node
-	reference := existing["reference"]
-	if reference != nil {
-		properties = append(properties, reference)
+	if reference := existing["reference"]; reference != nil {
+		designator := strings.TrimSpace(p.Kidra.Designator)
+		if designator == "" {
+			designator = "U"
+		}
+		properties = append(properties, layoutProperty(reference, "Reference", designator, strings.HasPrefix(designator, "#")))
 	}
 	for _, field := range dataform.ExpectedFields(p, hasFootprint) {
 		show, ok := visible[field.Name]
 		if !ok {
 			show = field.Visible
 		}
-		properties = append(properties, setProperty(existing[strings.ToLower(field.Name)], field.Name, field.Value, !show))
-	}
-	properties = append(properties, setProperty(existing[strings.ToLower(KidraIDField)], KidraIDField, p.ID, true))
-	for _, property := range kept {
-		if property != reference {
-			properties = append(properties, property)
+		if field.Name == "Value" && existing["value"] != nil {
+			properties = append(properties, layoutProperty(existing["value"], field.Name, field.Value, !show))
+			continue
 		}
+		properties = append(properties, generatedProperty(field.Name, field.Value, !show))
+	}
+	properties = append(properties, generatedProperty(KidraIDField, p.ID, true))
+	if existing["ki_locked"] != nil {
+		properties = append(properties, generatedProperty("ki_locked", "", false))
 	}
 
 	list := make([]*sexpr.Node, 0, len(rest)+len(properties)+2)
@@ -79,31 +85,42 @@ func applyFields(symbol *sexpr.Node, p partfile.Part, hasFootprint bool) {
 	setFlag(symbol, "on_board", !p.Kidra.ExcludeFromBoard)
 }
 
-// setProperty returns the property with the name, text and hide set: the existing node
-// (position and effects kept) or a new one at (at 0 0 0) with font size 1.27.
-func setProperty(property *sexpr.Node, name, value string, hidden bool) *sexpr.Node {
-	if property == nil {
-		property = list(atom("property"), quoted(name), quoted(value),
-			list(atom("at"), atom("0"), atom("0"), atom("0")),
-			list(atom("effects"), list(atom("font"), list(atom("size"), atom("1.27"), atom("1.27")))))
-	} else {
-		property = clone(property)
-		for len(property.List) < 3 {
-			property.List = append(property.List, quoted(""))
-		}
-		property.List[1] = quoted(name)
-		property.List[2] = quoted(value)
+// generatedProperty is a property with a fixed layout: (at 0 0 0), font size 1.27.
+func generatedProperty(name, value string, hidden bool) *sexpr.Node {
+	property := list(atom("property"), quoted(name), quoted(value), list(atom("at"), atom("0"), atom("0"), atom("0")))
+	if hidden {
+		property.List = append(property.List, list(atom("hide"), atom("yes")))
 	}
-	// Remove every hide: (hide …) on the property and hide inside its effects.
-	removeHide(property)
-	for _, effects := range sexpr.Children(property, "effects") {
-		removeHide(effects)
+	return append1(property, list(atom("effects"), list(atom("font"), list(atom("size"), atom("1.27"), atom("1.27")))))
+}
+
+// layoutProperty is a property with the given text and hide that takes only position,
+// layer and effects (without any hide) from the symbol's property: what the canonical
+// form hashes of Reference and Value.
+func layoutProperty(from *sexpr.Node, name, value string, hidden bool) *sexpr.Node {
+	property := list(atom("property"), quoted(name), quoted(value))
+	var effects *sexpr.Node
+	for _, child := range from.List[1:] {
+		switch sexpr.Head(child) {
+		case "at", "layer":
+			property.List = append(property.List, clone(child))
+		case "effects":
+			effects = clone(child)
+			removeHide(effects)
+		}
 	}
 	if hidden {
-		at := firstIndex(property.List, "effects", len(property.List))
-		property.List = insert(property.List, at, list(atom("hide"), atom("yes")))
+		property.List = append(property.List, list(atom("hide"), atom("yes")))
+	}
+	if effects != nil {
+		property.List = append(property.List, effects)
 	}
 	return property
+}
+
+func append1(node, child *sexpr.Node) *sexpr.Node {
+	node.List = append(node.List, child)
+	return node
 }
 
 func removeHide(node *sexpr.Node) {

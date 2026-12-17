@@ -68,7 +68,13 @@ func newFixture(t *testing.T, kicad string) fixture {
 	if version, ok := strings.CutSuffix(kicad, "-original"); ok {
 		kicad, which = version, "original"
 	}
-	footprint := strings.TrimSpace(string(golden(t, kicad, which, "fp.pretty", "R_0603_1608Metric.kicad_mod")))
+	// KiCad 6's own library footprints still use the KiCad 5 format, which the exporter
+	// refuses; the KiCad 6 format footprints are those of the 7.0 tag (version 20211014).
+	fpKicad := kicad
+	if kicad == "kicad6" && which == "original" {
+		fpKicad = "kicad7"
+	}
+	footprint := strings.TrimSpace(string(golden(t, fpKicad, which, "fp.pretty", "R_0603_1608Metric.kicad_mod")))
 	footprint = footprint[:len(footprint)-1] + // before the final ")"
 		"\t(model \"${KIDRA_3DMODEL_DIR}/R_0603.step\")\n" +
 		"\t(model \"${KIDRA_PRIVATE_3DMODELS}/" + sha(privateSTEP) + ".step\")\n)\n"

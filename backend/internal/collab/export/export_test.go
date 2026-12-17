@@ -250,7 +250,7 @@ func TestUT49KiCad6InputCurrentSyntax(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"R_0603_1608Metric.kicad_mod", "SOT-23-5.kicad_mod"} {
-		module := golden(t, "kicad6", "original", "fp.pretty", name)
+		module := golden(t, "kicad7", "original", "fp.pretty", name) // KiCad 6 format (20211014)
 		out, models, err := export.ConvertFootprint(module, "8f3c1e2a5b7d")
 		if err != nil {
 			t.Fatal(err)
@@ -497,4 +497,36 @@ func TestSameContentInTwoRoles(t *testing.T) {
 	if len(roles) != 2 || roles["datasheet"] || !roles["other"] {
 		t.Errorf("entries of the shared content: %v", roles)
 	}
+}
+
+// Footprints and symbol libraries older than KiCad 6 (a KiCad 5 module, a missing or
+// lower version) are refused with a message naming library and element and asking to
+// save them in KiCad first; nothing is converted.
+func TestBeforeKiCad6Refused(t *testing.T) {
+	footprints := map[string][]byte{
+		"KiCad 5 module (reviewer's K5)":       readTestdata(t, "kicad5/K5.kicad_mod"),
+		"KiCad 5 module with model (V)":        readTestdata(t, "kicad5/V.kicad_mod"),
+		"footprint without version":            []byte(`(footprint "X" (layer "F.Cu") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))`),
+		"footprint with a pre-KiCad 6 version": []byte(`(footprint "X" (version 20201220) (layer "F.Cu") (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))`),
+	}
+	for name, module := range footprints {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "kicad9")
+			f.sources.Library.(exporttest.Library).Footprints["Resistor_SMD:R_0603_1608Metric"] = module
+			_, err := export.Build(context.Background(), f.own, f.sources, export.Options{ID: testID, Origin: testOrigin})
+			if !errors.Is(err, export.ErrBeforeKiCad6) || !strings.Contains(err.Error(), "footprint Resistor_SMD:R_0603_1608Metric") ||
+				!strings.Contains(err.Error(), "open it in KiCad and save it") {
+				t.Errorf("err = %v", err)
+			}
+		})
+	}
+	t.Run("symbol library before KiCad 6", func(t *testing.T) {
+		f := newFixture(t, "kicad9")
+		old := strings.Replace(string(golden(t, "kicad6", "original", "device.kicad_sym")), "(version 20211014)", "(version 20200827)", 1)
+		f.sources.Library.(exporttest.Library).Symbols["Device"] = []byte(old)
+		_, err := export.Build(context.Background(), f.own, f.sources, export.Options{ID: testID, Origin: testOrigin})
+		if !errors.Is(err, export.ErrBeforeKiCad6) || !strings.Contains(err.Error(), "symbol Device:R") {
+			t.Errorf("err = %v", err)
+		}
+	})
 }

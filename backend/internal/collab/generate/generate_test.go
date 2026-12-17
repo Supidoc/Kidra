@@ -197,8 +197,10 @@ func TestUT107ReleaseNotInOutput(t *testing.T) {
 	}
 }
 
-// UT-54: field overrides. A library property moved keeps its position; a new field is
-// added hidden at 0 0 0; a property no field names is removed.
+// UT-54: field overrides, with the owner's rule that nothing outside the data hash is
+// copied. Reference and Value keep the library's position and effects (hashed); every
+// other field, also one the library has moved, is generated hidden at 0 0 0 with font
+// size 1.27; a property no field names is removed.
 func TestUT54FieldOverrides(t *testing.T) {
 	library := `(kicad_symbol_lib (version 20251024) (generator "kicad_symbol_editor")
   (symbol "X" (in_bom yes) (on_board yes)
@@ -224,8 +226,17 @@ func TestUT54FieldOverrides(t *testing.T) {
 	var at, font strings.Builder
 	sexpr.Text(sexpr.Children(manufacturer, "at")[0], &at)
 	sexpr.Text(sexpr.Children(manufacturer, "effects")[0], &font)
-	if at.String() != `("at" "7.62" "5.08" "90")` || !strings.Contains(font.String(), `"size" "2" "2"`) || sexpr.Arg(manufacturer, 2) != "ACME" || !hidden(manufacturer) {
-		t.Errorf("moved property: %s %s %q hidden=%v", at.String(), font.String(), sexpr.Arg(manufacturer, 2), hidden(manufacturer))
+	if at.String() != `("at" "0" "0" "0")` || font.String() != `("effects" ("font" ("size" "1.27" "1.27")))` || sexpr.Arg(manufacturer, 2) != "ACME" || !hidden(manufacturer) {
+		t.Errorf("library-moved field: %s %s %q hidden=%v", at.String(), font.String(), sexpr.Arg(manufacturer, 2), hidden(manufacturer))
+	}
+	value := property(symbol, "Value")
+	at.Reset()
+	sexpr.Text(sexpr.Children(value, "at")[0], &at)
+	if at.String() != `("at" "0" "-2.54" "0")` {
+		t.Errorf("Value position not kept: %s", at.String())
+	}
+	if reference := property(symbol, "Reference"); reference == nil || sexpr.Arg(reference, 2) != "U" {
+		t.Error("Reference text not the designator")
 	}
 	power := property(symbol, "Power")
 	if power == nil {
@@ -469,3 +480,61 @@ func TestGenerateErrors(t *testing.T) {
 }
 
 var _ = export.Keys
+
+// Only what the data hash covers reaches the output: a hand edit of the Reference text or
+// of another field's position, font or attributes in symbol.kicad_sym changes neither the
+// generated output nor the part's data hash, so validate stays meaningful. A hashed edit
+// (the Reference position) does change the output.
+func TestUnhashedSymbolEditsDontReachOutput(t *testing.T) {
+	e := exportPart(t, partSpec{id: idR, kicad: "kicad9", symbolLib: "device.kicad_sym", symbol: "R", footprint: "R_0603_1608Metric"})
+	kidra := project(t, e)
+	before := generateDir(t, kidra)
+	symbolFile := filepath.Join(kidra, "parts", idR, "symbol.kicad_sym")
+	original, err := os.ReadFile(symbolFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := map[string]func(string) string{
+		"Reference text": func(s string) string {
+			return strings.Replace(s, `(property "Reference" "R"`, `(property "Reference" "XYZ"`, 1)
+		},
+		"Description position and font": func(s string) string {
+			i := strings.Index(s, `(property "Description"`)
+			return s[:i] + strings.Replace(strings.Replace(s[i:], "(at 0 0 0)", "(at 12.7 -5.08 90)", 1), "(size 1.27 1.27)", "(size 3 3)", 1)
+		},
+		"extra attributes on Footprint": func(s string) string {
+			return strings.Replace(s, `(property "Footprint" ""`, `(property "Footprint" "" (show_name yes) (do_not_autoplace yes)`, 1)
+		},
+	}
+	for name, edit := range edits {
+		t.Run(name, func(t *testing.T) {
+			edited := edit(string(original))
+			if edited == string(original) {
+				t.Fatal("edit didn't apply")
+			}
+			if err := os.WriteFile(symbolFile, []byte(edited), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.WriteFile(symbolFile, original, 0o644) })
+			after := generateDir(t, kidra)
+			for path, content := range before {
+				if !bytes.Equal(content, after[path]) {
+					t.Errorf("%s changed", path)
+				}
+			}
+			if report, err := generate.Validate(kidra); err != nil || report.Parts[idR] != nil {
+				t.Errorf("the edit is outside the data hash, yet validate reports %v %v", report.Parts[idR], err)
+			}
+		})
+	}
+	moved := strings.Replace(string(original), `(at 2.032 0 90)`, `(at 5.08 0 90)`, 1)
+	if moved == string(original) {
+		t.Fatal("Reference position not found")
+	}
+	if err := os.WriteFile(symbolFile, []byte(moved), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(generateDir(t, kidra)[generate.SymbolPath("8f3c1e2a5b7d")], before[generate.SymbolPath("8f3c1e2a5b7d")]) {
+		t.Error("moving Reference (hashed) didn't change the output")
+	}
+}

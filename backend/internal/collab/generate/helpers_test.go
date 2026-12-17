@@ -76,7 +76,13 @@ func exportPart(t *testing.T, spec partSpec) export.Export {
 	}
 	own.Form.Files = []dataform.FileRef{{Role: "datasheet", Ref: "sha256:" + sha(datasheetPDF), Ext: "pdf"}}
 	if spec.footprint != "" {
-		footprint := strings.TrimSpace(string(golden(t, kicad, which, "fp.pretty", spec.footprint+".kicad_mod")))
+		// KiCad 6's own library footprints still use the KiCad 5 format, which the exporter
+		// refuses; the KiCad 6 format footprints are those of the 7.0 tag (version 20211014).
+		fpKicad := kicad
+		if kicad == "kicad6" && which == "original" {
+			fpKicad = "kicad7"
+		}
+		footprint := strings.TrimSpace(string(golden(t, fpKicad, which, "fp.pretty", spec.footprint+".kicad_mod")))
 		footprint = footprint[:len(footprint)-1] +
 			"\t(model \"${KIDRA_3DMODEL_DIR}/" + spec.footprint + ".step\" (offset (xyz 0 0 1)))\n" +
 			"\t(model \"${KIDRA_PRIVATE_3DMODELS}/" + sha(privateSTEP) + ".step\")\n)\n"

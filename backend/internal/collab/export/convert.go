@@ -1,7 +1,9 @@
 package export
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
 
 	"kidra/internal/collab/generate"
 	"kidra/internal/kicad/canon"
@@ -16,6 +18,9 @@ import (
 func ConvertSymbol(library []byte, name, symbolName string) ([]byte, error) {
 	root, err := sexpr.ParseOne(library)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkFormat(root, "kicad_symbol_lib"); err != nil {
 		return nil, err
 	}
 	symbol, err := canon.FlattenSymbol(root, name)
@@ -38,8 +43,36 @@ func ConvertFootprint(module []byte, symbolName string) (footprint []byte, model
 	if head := sexpr.Head(root); head != "footprint" && head != "module" {
 		return nil, nil, fmt.Errorf("not a footprint: (%s …)", head)
 	}
+	if err := checkFormat(root, "footprint"); err != nil {
+		return nil, nil, err
+	}
 	currentSyntax(root)
 	return generate.FootprintFile(root, symbolName), modelPaths(root), nil
+}
+
+// KiCad6Format is the first KiCad 6 file format version of symbol libraries and
+// footprints. Older files (KiCad 5 footprints with a module head, legacy arcs, inch model
+// offsets, bare pad numbers) are refused, not converted.
+const KiCad6Format = 20211014
+
+// ErrBeforeKiCad6 is a symbol library or footprint older than KiCad 6.
+var ErrBeforeKiCad6 = errors.New("older than KiCad 6: open it in KiCad and save it, then push again")
+
+// checkFormat refuses a file whose head is not head (a KiCad 5 module) or whose (version …)
+// is missing or below KiCad6Format.
+func checkFormat(root *sexpr.Node, head string) error {
+	if sexpr.Head(root) != head {
+		return ErrBeforeKiCad6
+	}
+	versions := sexpr.Children(root, "version")
+	if len(versions) == 0 {
+		return ErrBeforeKiCad6
+	}
+	version, err := strconv.Atoi(sexpr.Arg(versions[0], 1))
+	if err != nil || version < KiCad6Format {
+		return ErrBeforeKiCad6
+	}
+	return nil
 }
 
 // currentSyntax converts in place: canonical-form rule 5, property (id n) removed (KiCad 10

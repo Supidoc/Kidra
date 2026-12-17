@@ -89,7 +89,7 @@ func libraryRepo(t *testing.T) string {
 	footprint = footprint[:len(footprint)-1] + "\t(model \"${KIDRA_3DMODEL_DIR}/R_0603.step\")\n" +
 		"\t(model \"${KIDRA_PRIVATE_3DMODELS}/" + sha(privateSTEP) + ".step\")\n)\n"
 	writeFile(t, filepath.Join(repo, "footprints", "Resistor_SMD.pretty", "R_0603_1608Metric.kicad_mod"), []byte(footprint))
-	writeFile(t, filepath.Join(repo, "footprints", "Old.pretty", "SOT-23-5.kicad_mod"), golden(t, "kicad6", "original", "fp.pretty", "SOT-23-5.kicad_mod"))
+	writeFile(t, filepath.Join(repo, "footprints", "Old.pretty", "SOT-23-5.kicad_mod"), golden(t, "kicad7", "original", "fp.pretty", "SOT-23-5.kicad_mod"))
 	writeFile(t, filepath.Join(repo, "3dmodels", "R_0603.step"), []byte(librarySTEP))
 	runGit(t, repo, "add", "-A")
 	runGit(t, repo, "commit", "--quiet", "-m", "library")
