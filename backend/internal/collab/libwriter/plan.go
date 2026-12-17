@@ -34,8 +34,16 @@ type modelCopy struct {
 }
 
 // Plan computes the pull dialog's data on the library as it is now. It writes nothing.
+//
+// In server mode it plans on the library branch as the remote has it (Config.Branch,
+// fetched into a temporary worktree), never on whatever the mirror has checked out.
 func (s *Service) Plan(ctx context.Context, items []Item) (Plan, error) {
-	result, err := s.plan(ctx, s.config.Root, items, nil)
+	var result *planned
+	err := s.onLibrary(ctx, func(root string) error {
+		var err error
+		result, err = s.plan(ctx, root, items, nil)
+		return err
+	})
 	if err != nil {
 		return Plan{}, err
 	}
@@ -67,8 +75,8 @@ func (s *Service) plan(ctx context.Context, root string, items []Item, decisions
 		result.plan.Base = out
 	}
 
-	claimedNames := map[string]bool{}   // "<library path>\x00<lower name>" claimed by an earlier item
-	claimedFiles := map[string]string{} // model repo path -> content hash planned
+	claimedNames := map[string]bool{}  // "<library path>\x00<lower name>" claimed by an earlier item
+	claimedFiles := map[string]claim{} // lower-case model repo path -> file planned
 	confirm := map[string]bool{}
 	running := !s.config.Server && s.config.KiCadRunning != nil && s.config.KiCadRunning(ctx)
 
@@ -314,7 +322,7 @@ func replaceRefusal(lib *library, name string, existing *Existing, symbol bool) 
 // redistributable file is copied into the target library's model folder (never
 // overwriting a different file); a not redistributable or missing file becomes a
 // private model.
-func (s *Service) placeModels(ix *index, lib *library, p *pulled, claimed map[string]string) ([]ModelPlan, []modelCopy, []PrivateModel, error) {
+func (s *Service) placeModels(ix *index, lib *library, p *pulled, claimed map[string]claim) ([]ModelPlan, []modelCopy, []PrivateModel, error) {
 	var plans []ModelPlan
 	var copies []modelCopy
 	var private []PrivateModel
@@ -328,6 +336,10 @@ func (s *Service) placeModels(ix *index, lib *library, p *pulled, claimed map[st
 		ext := strings.ToLower(file.Ext)
 		if ext == "" {
 			ext = dataform.SourceExt(file.Source)
+		}
+		if !partfile.AllowedExtension(partfile.Role3DModel, ext) ||
+			(strings.HasPrefix(file.Source, partfile.SourceLibrary) && partfile.ModelFileExt(file.Source) == "") {
+			return plans, copies, private, fmt.Errorf("model %s: not a 3D model file (step, stp, wrl)", file.Source)
 		}
 		redistributable := file.Redistributable != nil && *file.Redistributable
 		if !redistributable || file.Path == "" {
@@ -346,33 +358,31 @@ func (s *Service) placeModels(ix *index, lib *library, p *pulled, claimed map[st
 		if prefix == "" {
 			prefix = modelFolder(ix, lib)
 		}
-		name := path.Base(strings.TrimPrefix(strings.TrimPrefix(file.Source, partfile.SourceLibrary), partfile.SourcePrivate))
-		stem, suffix := strings.TrimSuffix(name, path.Ext(name)), path.Ext(name)
+		// The copy is named <cleaned stem>.<ext>, ext from the allowlist, so a source
+		// can't make Kidra write, say, .gitattributes.
+		base := path.Base(strings.TrimPrefix(strings.TrimPrefix(file.Source, partfile.SourceLibrary), partfile.SourcePrivate))
+		stem := CleanName(strings.TrimSuffix(base, path.Ext(base)))
+		if stem == "" {
+			stem = file.Hash[:12]
+		}
 		placed := false
-		for _, candidate := range []string{name, stem + "_" + file.Hash[:8] + suffix} {
-			modelPath := prefix + "/" + candidate
-			source, err := ix.resolver.Parse(modelPath)
+		for _, candidate := range []string{stem + "." + ext, stem + "_" + file.Hash[:8] + "." + ext} {
+			source, err := ix.resolver.Parse(prefix + "/" + candidate)
 			if err != nil || source.Kind != modelsource.KindLibrary {
 				return plans, copies, private, fmt.Errorf("model folder %q is not inside the library repository", prefix)
 			}
-			existing, ok := claimed[source.Path]
-			if !ok {
-				existing, err = fileSHA256(filepath.Join(ix.root, filepath.FromSlash(source.Path)))
-				if errors.Is(err, fs.ErrNotExist) {
-					existing, err = "", nil
-				}
-				if err != nil {
-					return plans, copies, private, err
-				}
+			actual, existing, err := ix.existingModel(source.Path, claimed)
+			if err != nil {
+				return plans, copies, private, err
 			}
 			switch existing {
 			case "":
-				claimed[source.Path] = file.Hash
+				claimed[strings.ToLower(source.Path)] = claim{path: source.Path, hash: file.Hash}
 				copies = append(copies, modelCopy{repoPath: source.Path, from: file.Path})
-				plans = append(plans, ModelPlan{Source: m.source, Action: ModelCopy, Path: modelPath, RepoPath: source.Path})
+				plans = append(plans, ModelPlan{Source: m.source, Action: ModelCopy, Path: prefix + "/" + candidate, RepoPath: source.Path})
 				placed = true
-			case file.Hash:
-				plans = append(plans, ModelPlan{Source: m.source, Action: ModelReuse, Path: modelPath, RepoPath: source.Path})
+			case file.Hash: // the same content, maybe under another case: use that file
+				plans = append(plans, ModelPlan{Source: m.source, Action: ModelReuse, Path: prefix + "/" + path.Base(actual), RepoPath: actual})
 				placed = true
 			}
 			if placed {
@@ -380,7 +390,7 @@ func (s *Service) placeModels(ix *index, lib *library, p *pulled, claimed map[st
 			}
 		}
 		if !placed {
-			return plans, copies, private, fmt.Errorf("model %s: both %s and its _<hash8> name hold other files", file.Source, name)
+			return plans, copies, private, fmt.Errorf("model %s: both %s.%s and its _<hash8> name hold other files", file.Source, stem, ext)
 		}
 	}
 	return plans, copies, private, nil
@@ -412,4 +422,42 @@ func modelFolder(ix *index, lib *library) string {
 		}
 	}
 	return best
+}
+
+// claim is a model file an earlier model of the same plan writes.
+type claim struct {
+	path, hash string
+}
+
+// existingModel looks for a model file at repoPath, comparing the file name ignoring
+// case (a .pretty or model folder on Windows or macOS can't hold two names that differ
+// only in case): first among the files this plan writes, then in the folder. It returns
+// the file's actual path and content hash, or "" when there is none.
+func (ix *index) existingModel(repoPath string, claimed map[string]claim) (string, string, error) {
+	if c, ok := claimed[strings.ToLower(repoPath)]; ok {
+		return c.path, c.hash, nil
+	}
+	dir := path.Dir(repoPath)
+	entries, err := os.ReadDir(filepath.Join(ix.root, filepath.FromSlash(dir)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	for _, e := range entries {
+		if !strings.EqualFold(e.Name(), path.Base(repoPath)) {
+			continue
+		}
+		actual := path.Join(dir, e.Name())
+		if e.IsDir() {
+			return actual, "folder", nil // never equal to a content hash
+		}
+		sum, err := fileSHA256(filepath.Join(ix.root, filepath.FromSlash(actual)))
+		if err != nil {
+			return "", "", err
+		}
+		return actual, sum, nil
+	}
+	return "", "", nil
 }

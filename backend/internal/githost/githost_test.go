@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -171,5 +172,47 @@ func TestHTTPErrorAndConfig(t *testing.T) {
 		if _, err := New(config); err == nil {
 			t.Errorf("New(%+v) succeeded", config)
 		}
+	}
+}
+
+// A redirect to another host is refused for every host kind, so the token never leaves
+// the API's host; a redirect within the host is followed.
+func TestRedirects(t *testing.T) {
+	for _, kind := range []Kind{KindGitHub, KindGitLab, KindGitea} {
+		t.Run(string(kind), func(t *testing.T) {
+			leaked := ""
+			other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				leaked = r.Header.Get("PRIVATE-TOKEN") + r.Header.Get("Authorization")
+				_, _ = io.WriteString(w, `{"state":"open"}`)
+			}))
+			defer other.Close()
+			otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1) // another host name
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/1") {
+					http.Redirect(w, r, otherURL+r.URL.Path, http.StatusMovedPermanently)
+					return
+				}
+				if strings.HasSuffix(r.URL.Path, "/2") {
+					http.Redirect(w, r, strings.TrimSuffix(r.URL.Path, "/2")+"/3", http.StatusMovedPermanently)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"state":"open"}`)
+			}))
+			defer api.Close()
+			host, err := New(Config{Kind: kind, APIURL: api.URL, Repo: "grp/lib", Token: "SECRET"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := host.State(context.Background(), PR{Number: 1}); !errors.Is(err, ErrCrossHostRedirect) {
+				t.Fatalf("cross-host redirect: err = %v", err)
+			}
+			if leaked != "" {
+				t.Fatalf("token sent to another host: %q", leaked)
+			}
+			if state, err := host.State(context.Background(), PR{Number: 2}); err != nil || state.State != StateOpen {
+				t.Fatalf("same-host redirect: %+v, %v", state, err)
+			}
+		})
 	}
 }

@@ -28,6 +28,14 @@ func TestCleanName(t *testing.T) {
 		` a\b*c?d"e<f>g|`: `a_b_c_d_e_f_g_`,
 		"R\t1\x00":        "R_1_",
 		"TO-220-3":        "TO-220-3",
+		"name. . ":        "name",
+		"con":             "con_",
+		"NUL.step":        "NUL_.step",
+		"Com7":            "Com7_",
+		"lpt1.a.b":        "lpt1_.a.b",
+		"COM0":            "COM0",
+		"CONN":            "CONN",
+		"AUXILIARY":       "AUXILIARY",
 	} {
 		if got := CleanName(in); got != want {
 			t.Errorf("CleanName(%q) = %q, want %q", in, got, want)

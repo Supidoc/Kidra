@@ -5,6 +5,11 @@
 // part's fields from kidra.*; its symbol and footprint linked to the entries the library
 // writer wrote or found.
 //
+// The own version that results equals the project version when nothing had to be
+// changed on the way: master data spelled as on this instance (a case-insensitive match
+// keeps this instance's spelling) and 3D models where the project has them. Otherwise it
+// differs, legitimately; the pull pair records both versions (module 2).
+//
 // Saves carry the pending pull's action id in their context (package pullctx), so the
 // pull-pending lock lets them through after the merge.
 package importpart
@@ -17,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -521,9 +527,11 @@ func attachmentKind(role string) string {
 	}
 }
 
-// attachmentsFor finds or creates the attachments of the part's files: a stored file by
-// its content hash, a URL-only one by its URL. A file whose content this machine
-// doesn't have is reported and left out.
+// attachmentsFor finds or creates the attachments of the part's files. An attachment is
+// reused only when everything the data form holds of it matches: a stored file by
+// content hash, ext, kind, URL and redistributable flag; a URL-only one by URL and kind.
+// Otherwise a new one is created. A file whose content this machine doesn't have is
+// reported and left out.
 func attachmentsFor(ctx context.Context, app core.App, in Input) (datasheet string, attachments []string, missing []string, err error) {
 	attachments = []string{}
 	for _, file := range in.Files {
@@ -559,19 +567,18 @@ func attachmentsFor(ctx context.Context, app core.App, in Input) (datasheet stri
 }
 
 func storedAttachment(ctx context.Context, app core.App, part partfile.Part, file File) (string, error) {
-	existing, err := app.FindRecordsByFilter("attachments", "contentHash = {:hash} && file != ''", "created", 0, 0,
-		dbx.Params{"hash": file.Hash})
+	kind := attachmentKind(file.Role)
+	redistributable := file.Redistributable != nil && *file.Redistributable
+	existing, err := app.FindRecordsByFilter("attachments",
+		"contentHash = {:hash} && file != '' && kind = {:kind} && url = {:url} && redistributable = {:redistributable}",
+		"created", 0, 0, dbx.Params{"hash": file.Hash, "kind": kind, "url": file.SourceURL, "redistributable": redistributable})
 	if err != nil {
 		return "", err
 	}
-	kind := attachmentKind(file.Role)
 	for _, record := range existing {
-		if record.GetString("kind") == kind {
+		if strings.EqualFold(strings.TrimPrefix(filepath.Ext(record.GetString("file")), "."), file.Ext) {
 			return record.Id, nil
 		}
-	}
-	if len(existing) > 0 {
-		return existing[0].Id, nil
 	}
 	if file.Path == "" {
 		return "", nil
@@ -594,7 +601,7 @@ func storedAttachment(ctx context.Context, app core.App, part partfile.Part, fil
 	record.Set("file", upload)
 	record.Set("url", file.SourceURL)
 	record.Set("contentHash", file.Hash)
-	record.Set("redistributable", file.Redistributable != nil && *file.Redistributable)
+	record.Set("redistributable", redistributable)
 	if err := app.SaveWithContext(ctx, record); err != nil {
 		return "", err
 	}
@@ -602,8 +609,8 @@ func storedAttachment(ctx context.Context, app core.App, part partfile.Part, fil
 }
 
 func urlAttachment(ctx context.Context, app core.App, part partfile.Part, file File) (string, error) {
-	existing, err := app.FindRecordsByFilter("attachments", "url = {:url} && file = ''", "created", 1, 0,
-		dbx.Params{"url": file.SourceURL})
+	existing, err := app.FindRecordsByFilter("attachments", "url = {:url} && file = '' && kind = {:kind}", "created", 1, 0,
+		dbx.Params{"url": file.SourceURL, "kind": attachmentKind(file.Role)})
 	if err != nil {
 		return "", err
 	}

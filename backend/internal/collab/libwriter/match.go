@@ -10,8 +10,18 @@ import (
 // a librarian may rename them in the pull request. An entry still at its recorded name
 // with the recorded hash is preferred. Missing lists, per mapping, what wasn't found;
 // the pull is then rejected.
+//
+// In server mode it reads the library branch as the remote has it (see Plan).
 func (s *Service) Match(ctx context.Context, entries map[string]Imported) (links map[string]Link, missing map[string][]string, err error) {
-	ix, err := scan(s.config.Root, s.config.Resolver)
+	err = s.onLibrary(ctx, func(root string) error {
+		links, missing, err = s.match(root, entries)
+		return err
+	})
+	return links, missing, err
+}
+
+func (s *Service) match(root string, entries map[string]Imported) (links map[string]Link, missing map[string][]string, err error) {
+	ix, err := scan(root, s.config.Resolver)
 	if err != nil {
 		return nil, nil, err
 	}

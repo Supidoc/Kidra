@@ -311,3 +311,65 @@ func TestUT109ModelFolder(t *testing.T) {
 		t.Fatalf("models = %v", got)
 	}
 }
+
+// Model file names that differ only in case collide (Windows, macOS): a different file
+// gets the _<hash8> name, the same content is reused under the existing name; two items
+// of one pull are compared the same way.
+func TestModelNameCase(t *testing.T) {
+	root := newRepo(t, map[string]string{"3dmodels/r.step": "existing", "3dmodels/s.step": "same"})
+	other := localModel(t, "library:3dmodels/Pulled/R.step", "different", true)
+	same := localModel(t, "library:3dmodels/Pulled/S.step", "same", true)
+	it := withModels(item("m1", "LM317", "TO-220"), []string{"${KIDRA_3DMODEL_DIR}/Pulled/R.step", "${KIDRA_3DMODEL_DIR}/Pulled/S.step"}, []FileRef{other, same})
+	s := newService(t, root)
+	plan := mustPlan(t, s, it)
+	models := plan.Models["m1"]
+	if models[0].Action != ModelCopy || models[0].Path != "${KIDRA_3DMODEL_DIR}/R_"+other.Hash[:8]+".step" {
+		t.Fatalf("different content: %+v", models[0])
+	}
+	if models[1].Action != ModelReuse || models[1].Path != "${KIDRA_3DMODEL_DIR}/s.step" || models[1].RepoPath != "3dmodels/s.step" {
+		t.Fatalf("same content: %+v", models[1])
+	}
+	mustApply(t, s, plan)
+	if got := git(t, root, "ls-files", "3dmodels"); got != "3dmodels/R_"+other.Hash[:8]+".step\n3dmodels/r.step\n3dmodels/s.step" {
+		t.Fatalf("files:\n%s", got)
+	}
+
+	root = newRepo(t, nil)
+	a := localModel(t, "library:3dmodels/a/R.step", "aaa", true)
+	b := localModel(t, "library:3dmodels/b/r.step", "bbb", true)
+	i1 := withModels(item("m1", "P1", "FP1"), []string{"${KIDRA_3DMODEL_DIR}/a/R.step"}, []FileRef{a})
+	i2 := withModels(item("m2", "P2", "FP2"), []string{"${KIDRA_3DMODEL_DIR}/b/r.step"}, []FileRef{b})
+	i2.Footprint = []byte(rawFootprint(partSymbolName, "-2", "${KIDRA_3DMODEL_DIR}/b/r.step"))
+	i2.Symbol = []byte(rawSymbolLib(rawSymbol(partSymbolName, "P2", "2.54")))
+	s = newService(t, root)
+	mustApply(t, s, mustPlan(t, s, i1, i2))
+	if got := git(t, root, "ls-files", "3dmodels"); got != "3dmodels/R.step\n3dmodels/r_"+b.Hash[:8]+".step" {
+		t.Fatalf("files:\n%s", got)
+	}
+}
+
+// A model copy is named <cleaned stem>.<ext> with ext from the allowlist; a source
+// whose file name isn't a model is refused (and fails part.json validation).
+func TestModelCopyName(t *testing.T) {
+	root := newRepo(t, nil)
+	upper := localModel(t, "library:3dmodels/Pulled/con.STEP", "upper", true)
+	it := withModels(item("m1", "LM317", "TO-220"), []string{"${KIDRA_3DMODEL_DIR}/Pulled/con.STEP"}, []FileRef{upper})
+	s := newService(t, root)
+	plan := mustPlan(t, s, it)
+	if m := plan.Models["m1"][0]; m.Path != "${KIDRA_3DMODEL_DIR}/con_.step" {
+		t.Fatalf("model = %+v", m)
+	}
+
+	bad := localModel(t, "library:3dmodels/Pulled/.gitattributes", "* text=auto eol=crlf\n", true)
+	it = withModels(item("m1", "LM317", "TO-220"), []string{"${KIDRA_3DMODEL_DIR}/Pulled/.gitattributes"}, []FileRef{bad})
+	if problems := partfile.Validate(it.ProjectPart, t.TempDir()); !partfile.HasCode(problems, partfile.CodeBadSource) {
+		t.Fatalf("validate: %v", problems)
+	}
+	plan = mustPlan(t, s, it)
+	if plan.OK() || !strings.Contains(strings.Join(plan.Problems["m1"], ";"), "not a 3D model file") {
+		t.Fatalf("problems = %v", plan.Problems)
+	}
+	if _, err := s.Apply(context.Background(), plan); err == nil {
+		t.Fatal("apply succeeded")
+	}
+}

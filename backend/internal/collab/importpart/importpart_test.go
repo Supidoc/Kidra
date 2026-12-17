@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -90,6 +91,8 @@ func newFixture(t *testing.T) fixture {
 	for p, content := range map[string]string{
 		"symbols/Lib.kicad_sym":                 symbolFile,
 		"footprints/FP.pretty/TO-220.kicad_mod": footprintFile,
+		"footprints/FP.pretty/Kept.kicad_mod":   modelFootprint("Kept", "${KIDRA_3DMODEL_DIR}/Pulled/X.step"),
+		"footprints/FP.pretty/Moved.kicad_mod":  modelFootprint("Moved", "${KIDRA_3DMODEL_DIR}/Conn/X.step"),
 	} {
 		full := filepath.Join(f.libraryDir, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -103,6 +106,9 @@ func newFixture(t *testing.T) fixture {
 	f.ids["symbol"] = create(t, app, "symbols", map[string]any{"name": "LM317", "library": symLib.Id, "available": true}).Id
 	fpLib := create(t, app, "footprintLibraries", map[string]any{"name": "FP", "available": true})
 	f.ids["footprint"] = create(t, app, "footprints", map[string]any{"name": "TO-220", "library": fpLib.Id, "available": true}).Id
+	for _, name := range []string{"Kept", "Moved"} {
+		create(t, app, "footprints", map[string]any{"name": name, "library": fpLib.Id, "available": true})
+	}
 	f.ids["manufacturer"] = create(t, app, "manufacturers", map[string]any{"name": "Texas Instruments"}).Id
 	f.ids["category"] = create(t, app, "categories", map[string]any{"name": "Regulators"}).Id
 	f.ids["designator"] = create(t, app, "designators", map[string]any{"name": "IC", "designatorString": "U"}).Id
@@ -158,12 +164,16 @@ func projectPart(t *testing.T) (partfile.Part, []File) {
 // projectVersion is the data hash of the project part with the fixture's symbol and
 // footprint in its folder.
 func projectVersion(t *testing.T, part partfile.Part) string {
+	return projectVersionWith(t, part, footprintFile)
+}
+
+func projectVersionWith(t *testing.T, part partfile.Part, footprint string) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, partfile.SymbolFileName), []byte(symbolFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, partfile.FootprintFileName), []byte(footprintFile), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, partfile.FootprintFileName), []byte(footprint), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	part.SymbolName = "LM317"
@@ -178,7 +188,8 @@ func projectVersion(t *testing.T, part partfile.Part) string {
 	return hash
 }
 
-// An import gives an own part whose own version equals the project version.
+// An import with nothing respelled or relocated gives an own part whose own version
+// equals the project version.
 func TestCreateReproducesDataForm(t *testing.T) {
 	f := newFixture(t)
 	part, files := projectPart(t)
@@ -387,3 +398,85 @@ func TestStorePrivateModels(t *testing.T) {
 		t.Fatalf("attachments = %v, %v", records, err)
 	}
 }
+
+func modelFootprint(name, model string) string {
+	return `(footprint "` + name + `" (version 20260206) (generator "pcbnew") (layer "F.Cu")
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask"))
+  (model "` + model + `" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))
+)
+`
+}
+
+// The own version equals the project version only when nothing was relocated: a model
+// the library writer put into another folder gives a different version, and the same
+// one every time (the pull pair records both versions).
+func TestRelocatedModelVersion(t *testing.T) {
+	f := newFixture(t)
+	part, files := projectPart(t)
+	part.Files = append(part.Files, partfile.File{Role: partfile.Role3DModel, Source: "library:3dmodels/Pulled/X.step",
+		Hash: strings.Repeat("ab", 32), Ext: "step", Visibility: partfile.VisibilityShared, Redistributable: boolPtr(true)})
+	want := projectVersionWith(t, part, modelFootprint("P", "${KIDRA_3DMODEL_DIR}/Pulled/X.step"))
+
+	kept, err := Create(context.Background(), f.app, Input{Part: part, Symbol: "Lib:LM317", Footprint: "FP:Kept", Files: files}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, err := f.ownVersion(f.app, kept.Part); err != nil || own != want {
+		t.Fatalf("model kept in place: own %s (%v), project %s", own, err, want)
+	}
+
+	moved, err := Create(context.Background(), f.app, Input{Part: part, Symbol: "Lib:LM317", Footprint: "FP:Moved", Files: files}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := f.ownVersion(f.app, moved.Part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.ownVersion(f.app, moved.Part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == want || first != second {
+		t.Fatalf("relocated model: own %s then %s, project %s; want different from the project and stable", first, second, want)
+	}
+}
+
+// An attachment is reused only with the same kind, URL and redistributable flag.
+func TestAttachmentReuse(t *testing.T) {
+	f := newFixture(t)
+	part, files := projectPart(t)
+	in := Input{Part: part, Symbol: "Lib:LM317", Footprint: "FP:TO-220", Files: files}
+	first, err := Create(context.Background(), f.app, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := Create(context.Background(), f.app, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same.Part.GetString("datasheet") != first.Part.GetString("datasheet") {
+		t.Fatal("identical attachment not reused")
+	}
+	for name, mutate := range map[string]func(*Input){
+		"other url":             func(in *Input) { in.Files[0].SourceURL = "https://example.com/other.pdf" },
+		"no url":                func(in *Input) { in.Files[0].SourceURL = "" },
+		"redistributable":       func(in *Input) { in.Files[0].Redistributable = boolPtr(true) },
+		"other kind (as other)": func(in *Input) { in.Files[0].Role = partfile.RoleOther },
+	} {
+		changed := in
+		changed.Files = append([]File(nil), in.Files...)
+		mutate(&changed)
+		changed.Part.Files = []partfile.File{changed.Files[0].File}
+		result, err := Create(context.Background(), f.app, changed, Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		ids := append([]string{result.Part.GetString("datasheet")}, result.Part.GetStringSlice("attachments")...)
+		if slices.Contains(ids, first.Part.GetString("datasheet")) {
+			t.Errorf("%s: reused an attachment that differs", name)
+		}
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }

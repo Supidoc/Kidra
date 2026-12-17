@@ -263,15 +263,38 @@ var errNoGit = errors.New("libwriter: git is not available")
 
 // CleanName turns a suggested name into a library entry name: characters KiCad or file
 // systems refuse (/ \ : * ? " < > | and control characters) become "_"; surrounding
-// whitespace is removed.
+// whitespace and trailing dots are removed (Windows drops them from file names); a
+// Windows reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9, in any case and also
+// with an extension) gets "_" after it: "nul.x" becomes "nul_.x".
 func CleanName(name string) string {
-	name = strings.TrimSpace(name)
-	return strings.Map(func(r rune) rune {
+	name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || strings.ContainsRune(`/\:*?"<>|`, r) {
 			return '_'
 		}
 		return r
-	}, name)
+	}, strings.TrimSpace(name))
+	name = strings.TrimRight(name, ". ")
+	stem, rest, _ := strings.Cut(name, ".")
+	if reservedName(stem) {
+		name = stem + "_"
+		if rest != "" {
+			name += "." + rest
+		}
+	}
+	return name
+}
+
+// reservedName reports a Windows reserved device name.
+func reservedName(stem string) bool {
+	upper := strings.ToUpper(strings.TrimRight(stem, " "))
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) {
+		return upper[3] >= '1' && upper[3] <= '9'
+	}
+	return false
 }
 
 // SuggestedSymbolName is the MPN, cleaned, or the project part's symbolName when the MPN

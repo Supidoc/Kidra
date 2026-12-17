@@ -232,3 +232,70 @@ func TestDirectPushRejected(t *testing.T) {
 		t.Fatalf("pushes = %d", got)
 	}
 }
+
+// The server builds on the configured library branch as the remote has it, never on
+// the mirror's checkout: with the mirror on main and Branch "library", nothing from main
+// reaches library or the pull request branch, and the pull request's base is library.
+func TestServerBaseIsLibraryBranch(t *testing.T) {
+	r := newRemote(t, "library", nil)
+	git(t, r.dev, "checkout", "-q", "-b", "main")
+	writeFile(t, r.dev, "UNRELATED", "main only\n")
+	git(t, r.dev, "add", "-A")
+	git(t, r.dev, "commit", "-q", "-m", "main only")
+	git(t, r.dev, "push", "-q", "origin", "main")
+	git(t, r.mirror, "fetch", "-q", "origin", "main")
+	git(t, r.mirror, "checkout", "-q", "-b", "main", "FETCH_HEAD")
+	library := git(t, r.origin, "rev-parse", "refs/heads/library")
+
+	host := &fakeHost{}
+	s := newService(t, r.mirror, func(c *Config) { c.Server, c.Branch, c.Host = true, "library", host })
+	plan := mustPlan(t, s, item("m1", "LM317", "TO-220"))
+	if plan.Base != library {
+		t.Fatalf("planned on %s, want library %s", plan.Base, library)
+	}
+	plan.Action = "pr"
+	result := mustApply(t, s, plan)
+	if host.opened[0].Base != "library" || git(t, r.origin, "rev-parse", "kidra/pull/pr^") != library {
+		t.Fatalf("PR %+v, branch parent %s", host.opened[0], git(t, r.origin, "rev-parse", "kidra/pull/pr^"))
+	}
+	if strings.Contains(git(t, r.origin, "ls-tree", "-r", "--name-only", result.Commit), "UNRELATED") {
+		t.Fatal("main-only file in the pull request branch")
+	}
+
+	direct := newService(t, r.mirror, func(c *Config) { c.Server, c.Branch, c.DirectPush = true, "library", true })
+	other := item("m2", "LM337", "TO-220")
+	other.Symbol = []byte(rawSymbolLib(rawSymbol(partSymbolName, "LM337", "2.54")))
+	other.Footprint = []byte(rawFootprint(partSymbolName, "-2"))
+	other.Files = nil
+	plan = mustPlan(t, direct, other)
+	plan.Action = "direct"
+	mustApply(t, direct, plan)
+	if git(t, r.origin, "rev-parse", "library^") != library || strings.Contains(git(t, r.origin, "ls-tree", "-r", "--name-only", "library"), "UNRELATED") {
+		t.Fatal("main leaked into library")
+	}
+	if git(t, r.mirror, "rev-parse", "--abbrev-ref", "HEAD") != "main" {
+		t.Fatal("mirror checkout changed")
+	}
+}
+
+// A worktree a crashed run left on kidra/pull/<action> doesn't block the next run.
+func TestStaleWorktree(t *testing.T) {
+	r := newRemote(t, "main", nil)
+	host := &fakeHost{}
+	s := newService(t, r.mirror, func(c *Config) { c.Server, c.Branch, c.Host = true, "main", host })
+	plan := mustPlan(t, s, item("m1", "LM317", "TO-220"))
+	plan.Action = "a2"
+	stale := filepath.Join(t.TempDir(), "wt")
+	git(t, r.mirror, "worktree", "add", "-q", "-B", "kidra/pull/a2", stale, "HEAD")
+	gone := filepath.Join(t.TempDir(), "gone")
+	git(t, r.mirror, "worktree", "add", "-q", "--detach", gone, "HEAD")
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if out := git(t, r.mirror, "worktree", "list"); strings.Count(out, "\n") != 0 {
+		t.Fatalf("worktrees left:\n%s", out)
+	}
+}

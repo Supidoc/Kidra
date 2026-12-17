@@ -111,9 +111,11 @@ func (s *Service) applyServer(ctx context.Context, plan Plan) (Result, error) {
 	if !s.config.DirectPush && s.config.Host == nil {
 		return Result{}, errors.New("libwriter: no git host for pull requests")
 	}
-	root := s.config.Root
 	branch := BranchPrefix + plan.Action
-	base, err := s.git(ctx, root, "rev-parse", "--verify", "HEAD")
+	// The base is the library branch as the remote has it, never the mirror's HEAD: the
+	// mirror may have another branch checked out. All work happens in a separate
+	// worktree, so the mirror's checkout doesn't matter.
+	base, err := s.fetchBase(ctx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -156,6 +158,9 @@ func (s *Service) applyServer(ctx context.Context, plan Plan) (Result, error) {
 	if err := s.push(ctx, "+"+commit+":refs/heads/"+branch); err != nil {
 		return Result{}, err
 	}
+	// If opening the pull request fails after the push, the branch stays on the remote
+	// without one; the pull reports the error and a retry rebuilds and force-pushes the
+	// same branch, then opens the pull request.
 	pr, err := s.config.Host.OpenPullRequest(ctx, branch, s.config.Branch, commitMessage(plan), pullRequestBody(plan, b))
 	if err != nil {
 		return Result{}, err
@@ -203,6 +208,9 @@ func (s *Service) commitOnBranch(ctx context.Context, plan Plan, base, branch st
 	}
 	defer os.RemoveAll(parent)
 	worktree := filepath.Join(parent, "wt")
+	if err := s.dropStaleWorktree(ctx, "refs/heads/"+branch); err != nil {
+		return "", nil, err
+	}
 	if _, err := s.git(ctx, root, "worktree", "add", "-q", "-B", branch, worktree, base); err != nil {
 		return "", nil, err
 	}
@@ -232,12 +240,68 @@ func (s *Service) commitOnBranch(ctx context.Context, plan Plan, base, branch st
 	return written.Commit, b, nil
 }
 
+// dropStaleWorktree prunes worktrees whose folders are gone and removes one left on ref
+// (refs/heads/kidra/pull/<action>) by a crashed earlier run.
+func (s *Service) dropStaleWorktree(ctx context.Context, ref string) error {
+	root := s.config.Root
+	if _, err := s.git(ctx, root, "worktree", "prune"); err != nil {
+		return err
+	}
+	list, err := s.git(ctx, root, "worktree", "list", "--porcelain")
+	if err != nil {
+		return err
+	}
+	current := ""
+	for _, line := range strings.Split(list, "\n") {
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			current = path
+		}
+		if line == "branch "+ref && current != "" {
+			if _, err := s.git(ctx, root, "worktree", "remove", "--force", current); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// onLibrary runs fn on the library: standalone, the member's checkout; server, a
+// temporary detached worktree of the mirror at the fetched library branch.
+func (s *Service) onLibrary(ctx context.Context, fn func(root string) error) error {
+	if !s.config.Server {
+		return fn(s.config.Root)
+	}
+	base, err := s.fetchBase(ctx)
+	if err != nil {
+		return err
+	}
+	parent, err := os.MkdirTemp("", "kidra-library-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(parent)
+	worktree := filepath.Join(parent, "wt")
+	if _, err := s.git(ctx, s.config.Root, "worktree", "prune"); err != nil {
+		return err
+	}
+	if _, err := s.git(ctx, s.config.Root, "worktree", "add", "-q", "--detach", worktree, base); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = s.git(context.WithoutCancel(ctx), s.config.Root, "worktree", "remove", "--force", worktree)
+	}()
+	return fn(worktree)
+}
+
 // fetchBase fetches the library branch and returns its commit.
+// It fetches into refs/kidra/base/<branch>, not FETCH_HEAD, which other fetches of the
+// mirror overwrite.
 func (s *Service) fetchBase(ctx context.Context) (string, error) {
-	if _, err := s.git(ctx, s.config.Root, "fetch", "-q", s.config.Remote, "refs/heads/"+s.config.Branch); err != nil {
+	ref := "refs/kidra/base/" + s.config.Branch
+	if _, err := s.git(ctx, s.config.Root, "fetch", "-q", s.config.Remote, "+refs/heads/"+s.config.Branch+":"+ref); err != nil {
 		return "", err
 	}
-	return s.git(ctx, s.config.Root, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	return s.git(ctx, s.config.Root, "rev-parse", "--verify", ref+"^{commit}")
 }
 
 func (s *Service) push(ctx context.Context, refspec string) error {

@@ -79,10 +79,12 @@ func New(config Config) (Host, error) {
 	if base == "" {
 		return nil, errors.New("githost: no API URL")
 	}
-	client := config.Client
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second}
+	if config.Client != nil {
+		copied := *config.Client
+		client = &copied
 	}
+	client.CheckRedirect = sameHostRedirects
 	api := apiClient{client: client, token: config.Token}
 	switch config.Kind {
 	case KindGitHub:
@@ -103,6 +105,23 @@ func New(config Config) (Host, error) {
 		return &gitLab{api: api, project: url.PathEscape(config.Repo)}, nil
 	}
 	return nil, fmt.Errorf("githost: unknown host kind %q", config.Kind)
+}
+
+// ErrCrossHostRedirect: the API redirected to another host. The token is never sent
+// there, so the redirect is refused.
+var ErrCrossHostRedirect = errors.New("githost: redirect to another host refused")
+
+// sameHostRedirects follows redirects only within the API's host (scheme and port
+// included), at most 10, so no credential header reaches another host.
+func sameHostRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("githost: stopped after 10 redirects")
+	}
+	first := via[0].URL
+	if req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+		return fmt.Errorf("%w: %s", ErrCrossHostRedirect, req.URL.Host)
+	}
+	return nil
 }
 
 // HTTPError is a failed API call.
