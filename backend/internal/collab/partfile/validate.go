@@ -204,6 +204,8 @@ func validateSource(file File, at string, add func(code, path, format string, ar
 	case strings.HasPrefix(source, SourceLibrary):
 		if !relative(strings.TrimPrefix(source, SourceLibrary)) {
 			add(CodeBadSource, at+".source", "%q is not a normalised repository path", source)
+		} else if ModelFileExt(source) == "" {
+			add(CodeBadSource, at+".source", "%q is not a 3D model file (step, stp, wrl)", source)
 		}
 	case strings.HasPrefix(source, SourcePrivate):
 		match := privateSource.FindStringSubmatch(source)
