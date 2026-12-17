@@ -285,17 +285,7 @@ func CleanName(name string) string {
 }
 
 // reservedName reports a Windows reserved device name.
-func reservedName(stem string) bool {
-	upper := strings.ToUpper(strings.TrimRight(stem, " "))
-	switch upper {
-	case "CON", "PRN", "AUX", "NUL":
-		return true
-	}
-	if len(upper) == 4 && (strings.HasPrefix(upper, "COM") || strings.HasPrefix(upper, "LPT")) {
-		return upper[3] >= '1' && upper[3] <= '9'
-	}
-	return false
-}
+func reservedName(stem string) bool { return partfile.IsWindowsReservedName(stem) }
 
 // SuggestedSymbolName is the MPN, cleaned, or the project part's symbolName when the MPN
 // is empty.

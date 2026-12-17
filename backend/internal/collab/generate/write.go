@@ -76,9 +76,13 @@ func Stale(kicadDir string, outputs map[string][]byte) ([]string, error) {
 	if err := checkFolders(kicadDir); err != nil {
 		return nil, err
 	}
+	return staleFS(os.DirFS(kicadDir), outputs)
+}
+
+func staleFS(kicadFS fs.FS, outputs map[string][]byte) ([]string, error) {
 	var stale []string
 	for _, dir := range []string{SymbolDir, FootprintDir} {
-		entries, err := os.ReadDir(filepath.Join(kicadDir, dir))
+		entries, err := fs.ReadDir(kicadFS, dir)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -97,6 +101,21 @@ func Stale(kicadDir string, outputs map[string][]byte) ([]string, error) {
 	}
 	slices.Sort(stale)
 	return stale, nil
+}
+
+// checkFoldersFS refuses a symlink or non-folder at an output folder of kicadFS.
+func checkFoldersFS(kicadFS fs.FS) error {
+	for _, dir := range []string{SymbolDir, FootprintDir} {
+		info, err := fs.Lstat(kicadFS, dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		case !info.IsDir():
+			return fmt.Errorf("%s: %w", dir, ErrNotFolder)
+		}
+	}
+	return nil
 }
 
 // checkFolders refuses a symlink or non-folder at .kidra (the parent of kicadDir),

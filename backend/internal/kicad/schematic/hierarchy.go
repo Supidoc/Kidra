@@ -2,6 +2,8 @@ package schematic
 
 import (
 	"fmt"
+	"io/fs"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -67,6 +69,54 @@ func LoadHierarchy(rootPath string) (*Hierarchy, error) {
 				child = filepath.Join(filepath.Dir(path), child)
 			}
 			if err := walk(filepath.Clean(child), uses, append(stack, path)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(root, 1, nil); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// LoadHierarchyFS is LoadHierarchy in a file system (for example the git index): root is
+// the slash path of the root schematic in fsys, Root and every File.Path are slash paths
+// in fsys. A Sheetfile with an absolute path, or one that leads out of fsys, is an error,
+// since it can't be read there.
+func LoadHierarchyFS(fsys fs.FS, root string) (*Hierarchy, error) {
+	root = path.Clean(root)
+	h := &Hierarchy{Root: root, Uses: map[string]int{}}
+	loaded := map[string]*File{}
+	var walk func(name string, uses int, stack []string) error
+	walk = func(name string, uses int, stack []string) error {
+		for _, open := range stack {
+			if open == name {
+				return fmt.Errorf("schematic hierarchy loops back to %s", name)
+			}
+		}
+		file := loaded[name]
+		if file == nil {
+			src, err := fs.ReadFile(fsys, name)
+			if err != nil {
+				return err
+			}
+			if file, err = Parse(name, src); err != nil {
+				return err
+			}
+			loaded[name] = file
+			h.Files = append(h.Files, file)
+		}
+		h.Uses[name] += uses
+		for _, sheet := range file.Sheets {
+			if IsAbsSheetPath(sheet.File) {
+				return fmt.Errorf("%s: sheet %q uses the absolute path %s", name, sheet.Name, sheet.File)
+			}
+			child := path.Join(path.Dir(name), SheetPath(sheet.File))
+			if !fs.ValidPath(child) {
+				return fmt.Errorf("%s: sheet %q leads out of the project: %s", name, sheet.Name, sheet.File)
+			}
+			if err := walk(child, uses, append(stack, name)); err != nil {
 				return err
 			}
 		}
