@@ -21,6 +21,7 @@ const (
 	keyChanges     = "sync:changes:"
 	keyPull        = "sync:pull"
 	keyKicadCli    = "system:kicad-cli"
+	keyLegacy      = "sync:legacy:"
 	keyUnavailable = "parts:unavailable:"
 )
 
@@ -58,6 +59,9 @@ type parseReport struct {
 	duplicates []string // repo-relative paths
 	symbols    changeList
 	footprints changeList
+	// legacy lists, per footprint library (repo-relative path), the footprints saved by
+	// KiCad 5 or older.
+	legacy map[string][]string
 }
 
 func (r *parseReport) addIssues(issues readIssues) {
@@ -202,6 +206,7 @@ func reportParse(app core.App, report *parseReport, at time.Time) {
 	}
 	resolveMissing(app, keyParse, parseKeys)
 	resolveMissing(app, keyDuplicate, duplicateKeys)
+	reportLegacy(app, report.legacy)
 
 	if notice, ok := changeNotice(report.symbols, report.footprints, at); ok {
 		raise(app, notice)
@@ -275,4 +280,32 @@ func partLabel(part *core.Record) string {
 		}
 	}
 	return part.Id
+}
+
+// reportLegacy raises one notice per footprint library holding footprints saved by KiCad 5
+// or older, and resolves the others.
+func reportLegacy(app core.App, legacy map[string][]string) {
+	var keys []string
+	for library, names := range legacy {
+		key := keyLegacy + library
+		keys = append(keys, key)
+		slices.Sort(names)
+		listed := names
+		if len(listed) > maxListedNames {
+			listed = listed[:maxListedNames]
+		}
+		body := fmt.Sprintf("In the old KiCad 5 file format: %s", strings.Join(listed, ", "))
+		if len(listed) < len(names) {
+			body += fmt.Sprintf(" and %d more", len(names)-len(listed))
+		}
+		body += ".\n\nProjects can't share these footprints until they are opened and saved in KiCad 6 or later (Footprint Editor, or kicad-cli fp upgrade)."
+		raise(app, notify.Notice{
+			Key:      key,
+			Severity: notify.SeverityWarning,
+			Source:   notify.SourceLibrary,
+			Title:    fmt.Sprintf("Old footprint format in %s", library),
+			Body:     body,
+		})
+	}
+	resolveMissing(app, keyLegacy, keys)
 }

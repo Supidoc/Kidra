@@ -2,6 +2,7 @@ package library
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -69,5 +70,26 @@ func TestResolveStaleRenderNotices(t *testing.T) {
 		if active := record.GetDateTime("resolved").IsZero(); active != wantActive {
 			t.Errorf("%s: active = %v, want %v", key, active, wantActive)
 		}
+	}
+}
+
+// One notice per footprint library with KiCad 5 footprints; it resolves once they are re-saved.
+func TestReportLegacy(t *testing.T) {
+	app := migratedApp(t)
+	reportLegacy(app, map[string][]string{"footprints/Old.pretty": {"B", "A"}})
+	notice, err := app.FindFirstRecordByData(notify.CollectionName, "key", keyLegacy+"footprints/Old.pretty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := notice.GetString("body"); !strings.HasPrefix(body, "In the old KiCad 5 file format: A, B.") {
+		t.Errorf("body = %q", body)
+	}
+	reportLegacy(app, nil)
+	notice, err = app.FindRecordById(notify.CollectionName, notice.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if notice.GetDateTime("resolved").IsZero() {
+		t.Error("notice not resolved after the footprints were re-saved")
 	}
 }

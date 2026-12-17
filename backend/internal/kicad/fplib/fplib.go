@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"strconv"
 	"strings"
 
 	"kidra/internal/kicad/canon"
@@ -26,7 +27,13 @@ type Footprint struct {
 	CanonicalHash string // canon hash (see package canon)
 	PadCount      int
 	Model3D       string
+	// Legacy is set for a footprint saved by KiCad 5 or older (a `module` head, or a file
+	// version before KiCad 6's 20211014). Projects can't share it until it is re-saved.
+	Legacy bool
 }
+
+// kicad6Version is the file format version KiCad 6 writes.
+const kicad6Version = 20211014
 
 // ParseLibrary parses every .kicad_mod in footprints/<dirName>.
 func ParseLibrary(repoFS fs.FS, dirName string) (*Library, error) {
@@ -81,7 +88,18 @@ func ParseFootprint(fileName string, content []byte) (*Footprint, error) {
 		CanonicalHash: form.Hash,
 		PadCount:      footprintPadCount(root),
 		Model3D:       footprintModel(root),
+		Legacy:        head == "module" || formatVersion(root) < kicad6Version,
 	}, nil
+}
+
+// formatVersion returns the (version n) of a file, or 0 when it has none.
+func formatVersion(root *sexpr.Node) int {
+	for _, version := range sexpr.Children(root, "version") {
+		if n, err := strconv.Atoi(sexpr.Arg(version, 1)); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 // footprintPadCount counts the unique, non-empty pad numbers of a footprint.
