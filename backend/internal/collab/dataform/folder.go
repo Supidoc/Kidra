@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -47,12 +48,37 @@ func FromPartFolder(dir string) (DataForm, error) {
 
 // FromPart is FromPartFolder for an already read part.json.
 func FromPart(p partfile.Part, dir string) (DataForm, error) {
+	return fromPart(p, osReader(dir))
+}
+
+// FromPartFS is FromPart for a part folder in a file system; dir is its slash path in
+// fsys.
+func FromPartFS(p partfile.Part, fsys fs.FS, dir string) (DataForm, error) {
+	return fromPart(p, fsReader(fsys, dir))
+}
+
+// reader reads a file of a part folder (partfile.ReadRegular or ReadRegularFS).
+type reader func(name string, limit int64) ([]byte, error)
+
+func osReader(dir string) reader {
+	return func(name string, limit int64) ([]byte, error) {
+		return partfile.ReadRegular(filepath.Join(dir, name), limit)
+	}
+}
+
+func fsReader(fsys fs.FS, dir string) reader {
+	return func(name string, limit int64) ([]byte, error) {
+		return partfile.ReadRegularFS(fsys, path.Join(dir, name), limit)
+	}
+}
+
+func fromPart(p partfile.Part, read reader) (DataForm, error) {
 	form := DataForm{V: Version, Kidra: p.Kidra}
 	for _, file := range p.Files {
 		form.Files = append(form.Files, FileRefOf(file))
 	}
 
-	symbol, err := partfile.ReadRegular(filepath.Join(dir, partfile.SymbolFileName), partfile.MaxSymbolSize)
+	symbol, err := read(partfile.SymbolFileName, partfile.MaxSymbolSize)
 	if err != nil {
 		return DataForm{}, &SymbolError{err}
 	}
@@ -62,7 +88,7 @@ func FromPart(p partfile.Part, dir string) (DataForm, error) {
 	}
 	form.Symbol = symbolForm.Hash
 
-	footprint, err := partfile.ReadRegular(filepath.Join(dir, partfile.FootprintFileName), partfile.MaxFootprintSize)
+	footprint, err := read(partfile.FootprintFileName, partfile.MaxFootprintSize)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
@@ -99,6 +125,16 @@ func Validate(p partfile.Part, dir string) []partfile.Problem {
 	if dir == "" {
 		return problems
 	}
+	return validate(p, problems, osReader(dir))
+}
+
+// ValidateFS is Validate for a part folder in a file system; dir is its slash path in
+// fsys (partfile.ValidateFS).
+func ValidateFS(p partfile.Part, fsys fs.FS, dir string) []partfile.Problem {
+	return validate(p, partfile.ValidateFS(p, fsys, dir), fsReader(fsys, dir))
+}
+
+func validate(p partfile.Part, problems []partfile.Problem, read reader) []partfile.Problem {
 	add := func(code, path, format string, args ...any) {
 		problems = append(problems, partfile.Problem{Code: code, Path: path, Message: fmt.Sprintf(format, args...)})
 	}
@@ -114,7 +150,7 @@ func Validate(p partfile.Part, dir string) []partfile.Problem {
 		}
 	}
 
-	form, err := FromPart(p, dir)
+	form, err := fromPart(p, read)
 	var symbolErr *SymbolError
 	var footprintErr *FootprintError
 	switch {

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -70,6 +72,34 @@ func ReadRegular(name string, limit int64) ([]byte, error) {
 	}
 	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("%s: %w: more than %d bytes", filepath.Base(name), ErrTooLarge, limit)
+	}
+	return data, nil
+}
+
+// ReadRegularFS is ReadRegular in a file system: name is a slash path in fsys, checked
+// with fs.Lstat (no symlink is followed when fsys implements fs.ReadLinkFS).
+func ReadRegularFS(fsys fs.FS, name string, limit int64) ([]byte, error) {
+	info, err := fs.Lstat(fsys, name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: %w", path.Base(name), ErrNotRegular)
+	}
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%s: %w: %d bytes, more than %d", path.Base(name), ErrTooLarge, info.Size(), limit)
+	}
+	file, err := fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s: %w: more than %d bytes", path.Base(name), ErrTooLarge, limit)
 	}
 	return data, nil
 }

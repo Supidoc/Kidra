@@ -125,10 +125,19 @@ func Compare(kicadDir string, outputs map[string][]byte) ([]OutputDiff, error) {
 	if err := checkFolders(kicadDir); err != nil {
 		return nil, err
 	}
+	return CompareFS(os.DirFS(kicadDir), outputs)
+}
+
+// CompareFS is Compare for the .kidra/kicad folder as a file system (for example the git
+// index): kicadFS is rooted at .kidra/kicad. The output folders must be real folders
+// where they exist (fs.Lstat); the caller checks .kidra and .kidra/kicad themselves.
+func CompareFS(kicadFS fs.FS, outputs map[string][]byte) ([]OutputDiff, error) {
+	if err := checkFoldersFS(kicadFS); err != nil {
+		return nil, err
+	}
 	var diffs []OutputDiff
 	for _, name := range SortedPaths(outputs) {
-		target := filepath.Join(kicadDir, filepath.FromSlash(name))
-		info, err := os.Lstat(target)
+		info, err := fs.Lstat(kicadFS, name)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			diffs = append(diffs, OutputDiff{Path: name, Kind: DiffMissing})
@@ -139,7 +148,7 @@ func Compare(kicadDir string, outputs map[string][]byte) ([]OutputDiff, error) {
 			diffs = append(diffs, OutputDiff{Path: name, Kind: DiffChanged})
 			continue
 		}
-		current, err := os.ReadFile(target)
+		current, err := fs.ReadFile(kicadFS, name)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +156,7 @@ func Compare(kicadDir string, outputs map[string][]byte) ([]OutputDiff, error) {
 			diffs = append(diffs, OutputDiff{Path: name, Kind: DiffChanged})
 		}
 	}
-	stale, err := Stale(kicadDir, outputs)
+	stale, err := staleFS(kicadFS, outputs)
 	if err != nil {
 		return nil, err
 	}

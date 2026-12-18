@@ -72,6 +72,9 @@ type Cmd struct {
 	Args  []string  // arguments after "git"
 	Env   []string  // extra environment, KEY=VALUE; later entries win
 	Stdin io.Reader // nil: no input
+	// Stdout, when set, receives the output as it comes, for large content; Exec then
+	// returns no output.
+	Stdout io.Writer
 	// Timeout bounds the call; zero means the default ten minutes.
 	Timeout time.Duration
 	// SysProcAttr is passed to the process unchanged, e.g. to start it without a
@@ -107,6 +110,9 @@ func (g *Git) Exec(ctx context.Context, c Cmd) ([]byte, error) {
 	cmd.WaitDelay = c.WaitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err != nil {

@@ -83,28 +83,50 @@ func Validate(p Part, dir string) []Problem {
 	})
 
 	if dir != "" {
-		if name := filepath.Base(filepath.Clean(dir)); name != p.ID {
-			add(CodeFolderNameMismatch, "id", "folder %q does not match id %q", name, p.ID)
-		}
-		checkSize := func(name string, limit int64, required bool) {
-			info, err := os.Lstat(filepath.Join(dir, name))
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
-				if required {
-					add(CodeMissingFile, name, "missing")
-				}
-			case err != nil:
-				add(CodeMissingFile, name, "%v", err)
-			case !info.Mode().IsRegular():
-				add(CodeNotRegularFile, name, "not a regular file (%s)", info.Mode().Type())
-			case info.Size() > limit:
-				add(CodeTooLarge, name, "%d bytes, more than %d", info.Size(), limit)
-			}
-		}
-		checkSize(SymbolFileName, MaxSymbolSize, true)
-		checkSize(FootprintFileName, MaxFootprintSize, false)
+		validateFolder(p, filepath.Base(filepath.Clean(dir)), func(name string) (fs.FileInfo, error) {
+			return os.Lstat(filepath.Join(dir, name))
+		}, add)
 	}
 	return problems
+}
+
+// ValidateFS is Validate for a part folder in a file system: dir is the folder's slash
+// path in fsys (for example .kidra/parts/<id>). The folder is checked with fs.Lstat, which
+// doesn't follow a symlink when fsys implements fs.ReadLinkFS (os.DirFS does).
+func ValidateFS(p Part, fsys fs.FS, dir string) []Problem {
+	problems := Validate(p, "")
+	add := func(code, path, format string, args ...any) {
+		problems = append(problems, Problem{Code: code, Path: path, Message: fmt.Sprintf(format, args...)})
+	}
+	validateFolder(p, path.Base(dir), func(name string) (fs.FileInfo, error) {
+		return fs.Lstat(fsys, path.Join(dir, name))
+	}, add)
+	return problems
+}
+
+// validateFolder checks a part folder without reading it: its name equals the id,
+// symbol.kicad_sym exists, symbol and footprint are regular files within their limits.
+func validateFolder(p Part, folder string, lstat func(name string) (fs.FileInfo, error), add func(code, path, format string, args ...any)) {
+	if folder != p.ID {
+		add(CodeFolderNameMismatch, "id", "folder %q does not match id %q", folder, p.ID)
+	}
+	checkSize := func(name string, limit int64, required bool) {
+		info, err := lstat(name)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if required {
+				add(CodeMissingFile, name, "missing")
+			}
+		case err != nil:
+			add(CodeMissingFile, name, "%v", err)
+		case !info.Mode().IsRegular():
+			add(CodeNotRegularFile, name, "not a regular file (%s)", info.Mode().Type())
+		case info.Size() > limit:
+			add(CodeTooLarge, name, "%d bytes, more than %d", info.Size(), limit)
+		}
+	}
+	checkSize(SymbolFileName, MaxSymbolSize, true)
+	checkSize(FootprintFileName, MaxFootprintSize, false)
 }
 
 // forbiddenRune reports the characters text may not hold: control characters except
