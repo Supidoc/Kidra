@@ -24,6 +24,7 @@ export function attachmentPreview(
 	let src = '';
 	let name = '';
 	let mime = '';
+	let protectedFile = false;
 	if (item.file instanceof File) {
 		src = localUrl;
 		name = item.file.name;
@@ -31,13 +32,19 @@ export function attachmentPreview(
 	} else if (record?.file) {
 		src = attachmentFileUrl(record);
 		name = record.file;
+		protectedFile = true;
 	} else if (item.url) {
 		src = item.url;
 		name = item.url.split(/[?#]/)[0].split('/').pop() || item.url;
 	}
 	if (!src) return null;
 	const kind = previewKind(name, mime);
-	return { kind: kind === 'image' && fileExtension(name) === 'svg' ? 'svg' : kind, src, name };
+	return {
+		kind: kind === 'image' && fileExtension(name) === 'svg' ? 'svg' : kind,
+		src,
+		name,
+		...(protectedFile && { protectedFile })
+	};
 }
 
 /**

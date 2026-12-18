@@ -111,10 +111,65 @@ export function nameWithoutExtension(name: string) {
 	return dot > 0 ? name.slice(0, dot) : name;
 }
 
-/** URL of the uploaded file of an attachment record, or '' when it has none. */
+/**
+ * URL of the uploaded file of an attachment record, or '' when it has none.
+ *
+ * The file field is protected: the URL alone is refused (404). Load it through
+ * {@link fetchProtectedFile} or {@link downloadProtectedFile}, which add a fresh file token.
+ */
 export function attachmentFileUrl(record: Pick<AttachmentsRecord, 'id' | 'file'>): string {
 	if (!record.file) return '';
 	return pb.files.getURL({ ...record, collectionName: 'attachments' }, record.file);
+}
+
+/**
+ * Adds a PocketBase file token (`token`) to a file URL, and `download=1` (served as an
+ * attachment, so the browser saves it instead of showing it) when `download` is set.
+ * Works on absolute and root-relative URLs and keeps an existing query and fragment.
+ */
+export function withFileToken(url: string, token: string, download = false): string {
+	const hashIndex = url.indexOf('#');
+	const hash = hashIndex >= 0 ? url.slice(hashIndex) : '';
+	const rest = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+	const queryIndex = rest.indexOf('?');
+	const path = queryIndex >= 0 ? rest.slice(0, queryIndex) : rest;
+	const params = new URLSearchParams(queryIndex >= 0 ? rest.slice(queryIndex + 1) : '');
+	params.set('token', token);
+	if (download) params.set('download', '1');
+	return `${path}?${params}${hash}`;
+}
+
+/**
+ * Loads a protected file (e.g. {@link attachmentFileUrl}) with a file token requested just
+ * now: file tokens are short-lived (3 minutes by default), so never keep one around.
+ *
+ * @returns the file's content; show it through `URL.createObjectURL` and revoke that URL
+ * when done.
+ * @throws an `Error` when the token or the file cannot be loaded (an `AbortError` when
+ * `signal` aborts it).
+ */
+export async function fetchProtectedFile(url: string, signal?: AbortSignal): Promise<Blob> {
+	const token = await pb.files.getToken();
+	const response = await fetch(withFileToken(url, token), { signal });
+	if (!response.ok) throw new Error(`Failed to load the file (${response.status}).`);
+	return response.blob();
+}
+
+/**
+ * Saves a protected file: requests a file token now and lets the browser download the file
+ * (`download=1` makes the server send it as an attachment, also across origins).
+ *
+ * @throws an `Error` when no file token can be requested.
+ */
+export async function downloadProtectedFile(url: string, name: string): Promise<void> {
+	const token = await pb.files.getToken();
+	const link = document.createElement('a');
+	link.href = withFileToken(url, token, true);
+	link.download = name;
+	link.rel = 'noopener';
+	document.body.append(link);
+	link.click();
+	link.remove();
 }
 
 const EXTENSIONS_BY_MIME: Record<string, string> = {

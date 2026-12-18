@@ -1,10 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('./client.ts', () => ({ pb: {} }));
+const files = vi.hoisted(() => ({
+	getToken: vi.fn<() => Promise<string>>(),
+	getURL: vi.fn(
+		(record: { id: string; collectionName: string }, file: string) =>
+			`/api/files/${record.collectionName}/${record.id}/${file}`
+	)
+}));
+vi.mock('./client.ts', () => ({ pb: { files } }));
 
 const {
+	attachmentFileUrl,
 	attachmentFormData,
 	downloadFileName,
+	fetchProtectedFile,
+	withFileToken,
 	fileExtension,
 	guessAttachmentKind,
 	nameWithoutExtension,
@@ -119,5 +129,69 @@ describe('attachmentFormData', () => {
 		expect(body.get('description')).toBe('Rev A');
 		expect(body.get('file')).toBeInstanceOf(File);
 		expect(body.has('id')).toBe(false);
+	});
+});
+
+describe('attachmentFileUrl', () => {
+	type FileRecord = Parameters<typeof attachmentFileUrl>[0];
+	it('builds the bare file URL, without a token', () => {
+		expect(attachmentFileUrl({ id: 'a1', file: 'ds_x.pdf' } as FileRecord)).toBe(
+			'/api/files/attachments/a1/ds_x.pdf'
+		);
+		expect(attachmentFileUrl({ id: 'a1', file: '' } as FileRecord)).toBe('');
+	});
+});
+
+describe('withFileToken', () => {
+	it('adds the token to root-relative and absolute URLs', () => {
+		expect(withFileToken('/api/files/attachments/a1/x.pdf', 'tok')).toBe(
+			'/api/files/attachments/a1/x.pdf?token=tok'
+		);
+		expect(withFileToken('http://127.0.0.1:8090/api/files/attachments/a1/x.pdf', 'tok')).toBe(
+			'http://127.0.0.1:8090/api/files/attachments/a1/x.pdf?token=tok'
+		);
+	});
+
+	it('keeps the query and fragment, replaces an old token and encodes it', () => {
+		expect(withFileToken('/f/x.png?thumb=100x100&token=old#top', 'a.b+c')).toBe(
+			'/f/x.png?thumb=100x100&token=a.b%2Bc#top'
+		);
+	});
+
+	it('asks for an attachment download', () => {
+		expect(withFileToken('/f/x.step', 'tok', true)).toBe('/f/x.step?token=tok&download=1');
+	});
+});
+
+describe('fetchProtectedFile', () => {
+	it('requests a fresh file token for every load', async () => {
+		files.getToken.mockResolvedValueOnce('t1').mockResolvedValueOnce('t2');
+		const fetchMock = vi.fn(async () => new Response('pdf'));
+		vi.stubGlobal('fetch', fetchMock);
+		try {
+			const blob = await fetchProtectedFile('/api/files/attachments/a1/x.pdf');
+			expect(await blob.text()).toBe('pdf');
+			await fetchProtectedFile('/api/files/attachments/a1/x.pdf');
+			expect(files.getToken).toHaveBeenCalledTimes(2);
+			expect(fetchMock.mock.calls.map((call) => (call as unknown[])[0])).toEqual([
+				'/api/files/attachments/a1/x.pdf?token=t1',
+				'/api/files/attachments/a1/x.pdf?token=t2'
+			]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('fails with the status when the file is refused', async () => {
+		files.getToken.mockResolvedValueOnce('t');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response('', { status: 404 }))
+		);
+		try {
+			await expect(fetchProtectedFile('/f/x.pdf')).rejects.toThrow('(404)');
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

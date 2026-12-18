@@ -32,19 +32,19 @@ func TestRequestBaseURL(t *testing.T) {
 	}
 }
 
-func TestAttachmentURL(t *testing.T) {
+func TestDatasheetURL(t *testing.T) {
 	collection := core.NewBaseCollection("attachments")
 	collection.Id = "pbc_1874485341"
 	record := core.NewRecord(collection)
 	record.Id = "abc123"
 	record.Set("file", "LM 358_ds.pdf")
 	record.Set("url", "https://vendor.example/ds.pdf")
-	want := "https://kidra.example/api/files/pbc_1874485341/abc123/LM%20358_ds.pdf"
-	if got := attachmentURL("https://kidra.example/", record); got != want {
+	want := "https://kidra.example/kicad-api/v1/datasheets/abc123/LM%20358_ds.pdf"
+	if got := datasheetURL("https://kidra.example/", record); got != want {
 		t.Errorf("file url = %q, want %q", got, want)
 	}
 	record.Set("file", "")
-	if got := attachmentURL("https://kidra.example", record); got != "https://vendor.example/ds.pdf" {
+	if got := datasheetURL("https://kidra.example", record); got != "https://vendor.example/ds.pdf" {
 		t.Errorf("url fallback = %q", got)
 	}
 }
