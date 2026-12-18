@@ -538,3 +538,89 @@ func TestUUIDIds(t *testing.T) {
 		}
 	}
 }
+
+// Unmap is a soft delete: it sets unmappedAt (the server's time) and keeps the pairs;
+// members can't delete a mapping, unmap during a pending pull or change an unmapped
+// one. The part can be mapped again, the new mapping sees the old pairs, and an
+// unmapped mapping takes no lock.
+func TestUnmapSoftDelete(t *testing.T) {
+	c := newClock()
+	app := apiApp(t, c)
+	_, tokenA := user(t, app, "a@example.com")
+	project := create(t, app, Projects, map[string]any{"name": "Board A"})
+	x := create(t, app, "parts", map[string]any{"description": "10k"})
+	y := create(t, app, "parts", map[string]any{"description": "22k"})
+	mapping := create(t, app, PartMaps, map[string]any{"project": project.Id, "projectPartId": partA, "ownPart": x.Id})
+	locked := create(t, app, PartMaps, map[string]any{"project": project.Id, "projectPartId": partB, "ownPart": y.Id,
+		"pendingPull": PendingPull{Action: "act-1"}})
+	for _, commit := range []string{"c1", "c2"} {
+		if _, err := AddPair(app, status.Pair{Mapping: mapping.Id, Project: status.Version{Data: "kd1:a"}, Own: "kd1:a",
+			Commit: commit, Source: status.SourcePush}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// PocketBase stores an empty date as '', which the partial indexes rely on.
+	var raw string
+	if err := app.DB().NewQuery("SELECT unmappedAt FROM projectPartMaps WHERE id = {:id}").Bind(dbx.Params{"id": mapping.Id}).Row(&raw); err != nil || raw != "" {
+		t.Fatalf("empty unmappedAt stored as %q, %v", raw, err)
+	}
+
+	base := "/api/collections/" + PartMaps + "/records"
+	one := base + "/" + mapping.Id
+	for _, r := range []request{
+		{name: "delete", method: http.MethodDelete, url: one, token: tokenA, status: 403, contains: []string{`"status":403`}},
+		{name: "create unmapped", method: http.MethodPost, url: base, token: tokenA, status: 400, contains: []string{`"status":400`},
+			body: fmt.Sprintf(`{"project":%q,"projectPartId":%q,"unmappedAt":"2026-01-01 00:00:00.000Z"}`, project.Id, partC)},
+		{name: "unmap during a pull", method: http.MethodPatch, url: base + "/" + locked.Id, token: tokenA, status: 400,
+			body: `{"unmappedAt":"2026-01-01 00:00:00.000Z"}`, contains: []string{`"status":400`}},
+		{name: "unmap", method: http.MethodPatch, url: one, token: tokenA, status: 200,
+			body: `{"unmappedAt":"2000-01-01 00:00:00.000Z"}`, contains: []string{`"unmappedAt":"2`}},
+		{name: "un-unmap", method: http.MethodPatch, url: one, token: tokenA, status: 404,
+			body: `{"unmappedAt":""}`, contains: []string{`"status":404`}},
+		{name: "change after unmap", method: http.MethodPatch, url: one, token: tokenA, status: 404,
+			body: `{"ownPart":""}`, contains: []string{`"status":404`}},
+	} {
+		r.run(t, app)
+	}
+	unmapped := reload(t, app, PartMaps, mapping.Id)
+	if at := unmapped.GetDateTime("unmappedAt").Time(); at.Year() == 2000 || c.Now().Sub(at).Abs() > time.Minute {
+		t.Fatalf("unmappedAt %v, want the server's time", at)
+	}
+	if n := countRecords(t, app, AgreedPairs, "mapping = {:m}", dbx.Params{"m": mapping.Id}); n != 2 {
+		t.Fatalf("%d pairs after unmap", n)
+	}
+	if mappings, err := Mappings(app, project.Id); err != nil || len(mappings) != 1 || mappings[0].ID != locked.Id {
+		t.Fatalf("mappings %v, %v", mappings, err)
+	}
+	if pairs, err := (Pairs{App: app, Project: project.Id}).Pairs(context.Background()); err != nil || len(pairs) != 0 {
+		t.Fatalf("pairs of unmapped mappings %v, %v", pairs, err)
+	}
+
+	// Map again: allowed by the partial indexes; the history comes along.
+	request{name: "re-map", method: http.MethodPost, url: base, token: tokenA, status: 200, contains: []string{partA},
+		body: fmt.Sprintf(`{"project":%q,"projectPartId":%q,"ownPart":%q}`, project.Id, partA, x.Id)}.run(t, app)
+	remapped, err := app.FindFirstRecordByFilter(PartMaps, "projectPartId = {:p} && unmappedAt = ''", dbx.Params{"p": partA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := Pairs{App: app, Project: project.Id}.Pairs(context.Background())
+	if err != nil || len(pairs[remapped.Id]) != 2 || pairs[remapped.Id][0].Mapping != remapped.Id {
+		t.Fatalf("pairs after re-map %v, %v", pairs, err)
+	}
+
+	// Lock: taken by the pending pull, not once the mapping is unmapped (by the app).
+	if _, ok, err := (MapPulls{}).PendingPull(app, y.Id); err != nil || !ok {
+		t.Fatalf("lock before unmap: %v, %v", ok, err)
+	}
+	lr := reload(t, app, PartMaps, locked.Id)
+	lr.Set("unmappedAt", c.Now())
+	if err := app.Save(lr); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := (MapPulls{}).PendingPull(app, y.Id); err != nil || ok {
+		t.Fatalf("lock after unmap: %v, %v", ok, err)
+	}
+	if pulls, err := (Pulls{App: app, Project: project.Id}).Pulls(context.Background()); err != nil || len(pulls) != 0 {
+		t.Fatalf("pulls %v, %v", pulls, err)
+	}
+}

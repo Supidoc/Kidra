@@ -32,7 +32,11 @@ func PendingPullOf(mapping *core.Record) (PendingPull, bool) {
 	return p, true
 }
 
-// MapPulls implements pulllock.PendingPulls over projectPartMaps.pendingPull.
+// active selects mappings that aren't unmapped (unmap is a soft delete).
+const active = "unmappedAt = ''"
+
+// MapPulls implements pulllock.PendingPulls over projectPartMaps.pendingPull of the
+// mappings that aren't unmapped.
 type MapPulls struct{}
 
 // PendingPull implements pulllock.PendingPulls.
@@ -40,7 +44,7 @@ func (MapPulls) PendingPull(app core.App, ownPartID string) (pulllock.Pending, b
 	if ownPartID == "" {
 		return pulllock.Pending{}, false, nil
 	}
-	maps, err := app.FindRecordsByFilter(PartMaps, "ownPart = {:id}", "", 0, 0, dbx.Params{"id": ownPartID})
+	maps, err := app.FindRecordsByFilter(PartMaps, "ownPart = {:id} && "+active, "", 0, 0, dbx.Params{"id": ownPartID})
 	if err != nil {
 		return pulllock.Pending{}, false, err
 	}
@@ -60,9 +64,9 @@ func (MapPulls) PendingPull(app core.App, ownPartID string) (pulllock.Pending, b
 	return pulllock.Pending{}, false, nil
 }
 
-// Mappings lists the project's mappings for snapshot.Options.
+// Mappings lists the project's mappings (not unmapped) for snapshot.Options.
 func Mappings(app core.App, projectID string) ([]snapshot.Mapping, error) {
-	records, err := app.FindRecordsByFilter(PartMaps, "project = {:project}", "projectPartId", 0, 0,
+	records, err := app.FindRecordsByFilter(PartMaps, "project = {:project} && "+active, "projectPartId", 0, 0,
 		dbx.Params{"project": projectID})
 	if err != nil {
 		return nil, err
@@ -74,7 +78,10 @@ func Mappings(app core.App, projectID string) ([]snapshot.Mapping, error) {
 	return out, nil
 }
 
-// Pairs implements snapshot.Pairs for one project from projectAgreedPairs.
+// Pairs implements snapshot.Pairs for one project from projectAgreedPairs, per mapping
+// that isn't unmapped. The history survives a re-map: a mapping also gets the pairs of
+// the project's unmapped mappings with the same project part and own part, with
+// Pair.Mapping set to it (Pair.ID stays the stored pair's).
 type Pairs struct {
 	App     core.App
 	Project string
@@ -82,6 +89,23 @@ type Pairs struct {
 
 // Pairs implements snapshot.Pairs.
 func (p Pairs) Pairs(context.Context) (map[string][]status.Pair, error) {
+	maps, err := p.App.FindRecordsByFilter(PartMaps, "project = {:project}", "", 0, 0, dbx.Params{"project": p.Project})
+	if err != nil {
+		return nil, err
+	}
+	type key struct{ part, own string }
+	current := map[key]string{} // mapping not unmapped, by key
+	for _, m := range maps {
+		if m.GetDateTime("unmappedAt").IsZero() {
+			current[key{m.GetString("projectPartId"), m.GetString("ownPart")}] = m.Id
+		}
+	}
+	target := map[string]string{} // any mapping id -> mapping the pairs count for
+	for _, m := range maps {
+		if id, ok := current[key{m.GetString("projectPartId"), m.GetString("ownPart")}]; ok {
+			target[m.Id] = id
+		}
+	}
 	records, err := p.App.FindRecordsByFilter(AgreedPairs, "mapping.project = {:project}", "created", 0, 0,
 		dbx.Params{"project": p.Project})
 	if err != nil {
@@ -89,11 +113,16 @@ func (p Pairs) Pairs(context.Context) (map[string][]status.Pair, error) {
 	}
 	out := map[string][]status.Pair{}
 	for _, r := range records {
+		to, ok := target[r.GetString("mapping")]
+		if !ok {
+			continue
+		}
 		pair, err := PairFromRecord(r)
 		if err != nil {
 			return nil, err
 		}
-		out[pair.Mapping] = append(out[pair.Mapping], pair)
+		pair.Mapping = to
+		out[to] = append(out[to], pair)
 	}
 	return out, nil
 }
@@ -167,7 +196,7 @@ type Pulls struct {
 
 // Pulls implements snapshot.Pulls.
 func (p Pulls) Pulls(context.Context) (map[string]snapshot.Pull, error) {
-	records, err := p.App.FindRecordsByFilter(PartMaps, "project = {:project}", "", 0, 0, dbx.Params{"project": p.Project})
+	records, err := p.App.FindRecordsByFilter(PartMaps, "project = {:project} && "+active, "", 0, 0, dbx.Params{"project": p.Project})
 	if err != nil {
 		return nil, err
 	}

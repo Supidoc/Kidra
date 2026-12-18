@@ -32,7 +32,8 @@ var ErrCandidatesChanged = errors.New("the parts auto-follow would push have cha
 // AutoFollowCandidates lists, from the latest snapshot of every session of the project,
 // the mappings auto-follow would push (module 7, "Update mode and excluded branches"):
 // each entry is evaluated again with AutoFollow on, unless the session's branch is
-// excluded. Sorted by session, then project part.
+// excluded; mappings unmapped since the snapshot are left out. Sorted by session, then
+// project part.
 func AutoFollowCandidates(app core.App, projectID string) ([]Candidate, error) {
 	project, err := app.FindRecordById(Projects, projectID)
 	if err != nil {
@@ -41,6 +42,14 @@ func AutoFollowCandidates(app core.App, projectID string) ([]Candidate, error) {
 	var excluded []string
 	if err := project.UnmarshalJSONField("autoFollowExcludedBranches", &excluded); err != nil {
 		return nil, fmt.Errorf("autoFollowExcludedBranches: %w", err)
+	}
+	mappings, err := Mappings(app, projectID)
+	if err != nil {
+		return nil, err
+	}
+	mapped := map[string]bool{}
+	for _, m := range mappings {
+		mapped[m.ID] = true
 	}
 	sessions, err := app.FindRecordsByFilter(Sessions, "project = {:project}", "id", 0, 0, dbx.Params{"project": projectID})
 	if err != nil {
@@ -60,7 +69,7 @@ func AutoFollowCandidates(app core.App, projectID string) ([]Candidate, error) {
 			continue
 		}
 		for _, e := range snap.Entries {
-			if e.MappingID == "" {
+			if !mapped[e.MappingID] { // unmapped, or unmapped since the snapshot
 				continue
 			}
 			in := e.Input

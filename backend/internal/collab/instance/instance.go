@@ -130,6 +130,15 @@ func Register(app core.App, opt Options) {
 	app.OnRecordUpdateRequest(PartMaps).BindFunc(func(e *core.RecordRequestEvent) error {
 		if !e.HasSuperuserAuth() {
 			orig := e.Record.Original()
+			if !orig.GetDateTime("unmappedAt").IsZero() {
+				return e.BadRequestError("An unmapped mapping can't change.", nil)
+			}
+			if !e.Record.GetDateTime("unmappedAt").IsZero() {
+				if _, pending := PendingPullOf(orig); pending {
+					return e.BadRequestError("A mapping can't be unmapped while a pull is pending.", nil)
+				}
+				e.Record.Set("unmappedAt", opt.now().UTC()) // the server's time
+			}
 			if e.Record.GetString("ownPart") != orig.GetString("ownPart") {
 				if _, pending := PendingPullOf(orig); pending || orig.GetString("ownPart") != "" {
 					return e.BadRequestError("The own part of a mapping can only be set while it has none and no pull is pending.", nil)

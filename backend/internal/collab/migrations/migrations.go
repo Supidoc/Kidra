@@ -84,10 +84,12 @@ func up(app core.App) error {
 	maps.ViewRule = types.Pointer(member)
 	// Only the instance (the app) writes pendingPull, rejectedAt and the imported
 	// hashes; a mapping's project and project part never change, its own part only
-	// while it has none and no pull is pending (instance hook).
-	maps.CreateRule = types.Pointer(member + notSet("pendingPull", "rejectedAt", "importedSymbolHash", "importedFootprintHash"))
-	maps.DeleteRule = types.Pointer(member)
-	maps.UpdateRule = types.Pointer(member + unchanged("project", "projectPartId",
+	// while it has none and no pull is pending (instance hook). Unmap is a soft delete:
+	// setting unmappedAt (the hook stamps the time and refuses it during a pending
+	// pull); an unmapped mapping is read-only, and nobody but superusers deletes one, so
+	// its agreed pairs survive.
+	maps.CreateRule = types.Pointer(member + notSet("pendingPull", "rejectedAt", "importedSymbolHash", "importedFootprintHash", "unmappedAt"))
+	maps.UpdateRule = types.Pointer(member + ` && unmappedAt = ""` + unchanged("project", "projectPartId",
 		"pendingPull", "rejectedAt", "importedSymbolHash", "importedFootprintHash"))
 	maps.Fields.Add(
 		&core.RelationField{Name: "project", CollectionId: ProjectsID, MaxSelect: 1, Required: true, CascadeDelete: true},
@@ -97,10 +99,13 @@ func up(app core.App) error {
 		&core.DateField{Name: "rejectedAt"},
 		&core.TextField{Name: "importedSymbolHash", Max: hashMax},
 		&core.TextField{Name: "importedFootprintHash", Max: hashMax},
+		&core.DateField{Name: "unmappedAt"},
 	)
 	addAutodates(maps)
-	maps.AddIndex("idx_projectPartMaps_project_part", true, "`project`, `projectPartId`", "")
-	maps.AddIndex("idx_projectPartMaps_project_own", true, "`project`, `ownPart`", "`ownPart` != ''")
+	// Unmapped mappings don't count, so a part can be mapped again. PocketBase stores
+	// an empty date as ''.
+	maps.AddIndex("idx_projectPartMaps_project_part", true, "`project`, `projectPartId`", "`unmappedAt` = ''")
+	maps.AddIndex("idx_projectPartMaps_project_own", true, "`project`, `ownPart`", "`ownPart` != '' AND `unmappedAt` = ''")
 	maps.AddIndex("idx_projectPartMaps_ownPart", false, "`ownPart`", "")
 	if err := app.Save(maps); err != nil {
 		return err
@@ -111,6 +116,8 @@ func up(app core.App) error {
 	pairs.ViewRule = types.Pointer(member)
 	pairs.CreateRule = types.Pointer(member)
 	// UpdateRule and DeleteRule stay nil: superusers only, so pairs are append-only.
+	// Unmap doesn't delete the mapping, so its pairs stay; only deleting the mapping
+	// itself (a superuser, or the delete of its project) deletes them with it.
 	pairs.Fields.Add(
 		&core.RelationField{Name: "mapping", CollectionId: PartMapsID, MaxSelect: 1, Required: true, CascadeDelete: true},
 		&core.TextField{Name: "projectData", Required: true, Max: hashMax},
