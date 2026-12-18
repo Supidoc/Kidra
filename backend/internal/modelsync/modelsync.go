@@ -331,6 +331,16 @@ func withToken(target, token string) (string, error) {
 	return parsed.String(), nil
 }
 
+// withoutToken replaces the URL of a *url.Error (which carries ?token=) by the download
+// URL without the file token, so the token never ends up in error output.
+func withoutToken(err error, downloadURL string) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		urlErr.URL = downloadURL
+	}
+	return err
+}
+
 // download fetches a model into target through a temp file in the same folder, verifying its hash.
 func (c *Client) download(ctx context.Context, model Model, target string) (int64, error) {
 	token, err := c.FileToken(ctx)
@@ -343,7 +353,7 @@ func (c *Client) download(ctx context.Context, model Model, target string) (int6
 	}
 	response, err := c.do(ctx, http.MethodGet, source, nil, "")
 	if err != nil {
-		return 0, err
+		return 0, withoutToken(err, model.DownloadURL)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -356,6 +366,7 @@ func (c *Client) download(ctx context.Context, model Model, target string) (int6
 	defer os.Remove(temp.Name())
 	digest := sha256.New()
 	size, err := io.Copy(io.MultiWriter(temp, digest), response.Body)
+	err = withoutToken(err, model.DownloadURL)
 	if closeErr := temp.Close(); err == nil {
 		err = closeErr
 	}

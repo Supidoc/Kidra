@@ -62,9 +62,8 @@
 
 	let downloadError = $state('');
 
-	async function download(event: MouseEvent) {
+	async function download() {
 		if (!preview?.protectedFile) return;
-		event.preventDefault();
 		downloadError = '';
 		try {
 			await downloadProtectedFile(preview.src, preview.name);
@@ -169,18 +168,29 @@
 		style="height: {height};"
 	>
 		<span>No preview for this file type.</span>
-		<!-- A protected file gets a file token when clicked (see `download`). -->
-		<a
-			href={preview.src}
-			download={preview.name}
-			target="_blank"
-			rel="noopener"
-			onclick={download}
-			class="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4"
-		>
-			<DownloadIcon class="size-4" />
-			Download {preview.name}
-		</a>
+		{#if preview.protectedFile}
+			<!-- A button, not a link: the bare URL of a protected file is refused, so it gets a
+			     file token when clicked (middle-click or "copy link" would get a 404). -->
+			<button
+				type="button"
+				onclick={download}
+				class="inline-flex cursor-pointer items-center gap-1 font-medium text-foreground underline underline-offset-4"
+			>
+				<DownloadIcon class="size-4" />
+				Download {preview.name}
+			</button>
+		{:else}
+			<a
+				href={preview.src}
+				download={preview.name}
+				target="_blank"
+				rel="noopener"
+				class="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4"
+			>
+				<DownloadIcon class="size-4" />
+				Download {preview.name}
+			</a>
+		{/if}
 		{#if downloadError}<span class="text-destructive">{downloadError}</span>{/if}
 	</div>
 {/if}

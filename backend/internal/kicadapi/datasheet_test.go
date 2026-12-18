@@ -20,8 +20,9 @@ type fileFixture struct {
 	// datasheet is the primary datasheet of a part; spare a datasheet no part uses;
 	// model a private 3D model linked to a part as an attachment.
 	datasheet, spare, model *core.Record
-	// adminFileToken / userFileToken are file tokens of an admin and of a plain user.
-	adminFileToken, userFileToken string
+	// adminFileToken / userFileToken are file tokens of an admin and of a plain user;
+	// adminAuthToken is the admin's auth token.
+	adminFileToken, userFileToken, adminAuthToken string
 }
 
 var (
@@ -111,20 +112,28 @@ func buildFixture() (fileFixture, error) {
 	if err != nil {
 		return fx, err
 	}
-	user := func(email string, roles []string) (string, error) {
+	user := func(email string, roles []string) (*core.Record, error) {
 		record := core.NewRecord(users)
 		record.SetEmail(email)
 		record.SetPassword("test-password-123")
 		record.Set("roles", roles)
-		if err := app.Save(record); err != nil {
-			return "", err
-		}
-		return record.NewFileToken()
+		return record, app.Save(record)
 	}
-	if fx.adminFileToken, err = user("admin@example.com", []string{"admin"}); err != nil {
+	admin, err := user("admin@example.com", []string{"admin"})
+	if err != nil {
 		return fx, err
 	}
-	if fx.userFileToken, err = user("user@example.com", []string{"user"}); err != nil {
+	if fx.adminFileToken, err = admin.NewFileToken(); err != nil {
+		return fx, err
+	}
+	if fx.adminAuthToken, err = admin.NewAuthToken(); err != nil {
+		return fx, err
+	}
+	plain, err := user("user@example.com", []string{"user"})
+	if err != nil {
+		return fx, err
+	}
+	if fx.userFileToken, err = plain.NewFileToken(); err != nil {
 		return fx, err
 	}
 	return fx, nil
@@ -178,7 +187,7 @@ func TestAttachmentFilesNeedFileToken(t *testing.T) {
 			Name:            "private model with an auth header but no file token",
 			Method:          http.MethodGet,
 			URL:             filePath(fx.model),
-			Headers:         map[string]string{"Authorization": fx.adminFileToken},
+			Headers:         map[string]string{"Authorization": fx.adminAuthToken},
 			ExpectedStatus:  http.StatusNotFound,
 			ExpectedContent: []string{`"status":404`},
 			TestAppFactory:  fixtureApp(fx),

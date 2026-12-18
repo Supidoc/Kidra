@@ -24,10 +24,14 @@ func hashOf(content string) string {
 // Like PocketBase with a protected file field, a download needs ?token= with a file token
 // from POST /api/files/token (which needs the auth token); the auth header alone is refused.
 func fakeServer(t *testing.T, files map[string][2]string, downloads *atomic.Int32) *httptest.Server {
+	return fakeServerCounting(t, files, downloads, new(atomic.Int32))
+}
+
+// fakeServerCounting is fakeServer that also counts the issued file tokens in tokens.
+func fakeServerCounting(t *testing.T, files map[string][2]string, downloads, tokens *atomic.Int32) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	var issued sync.Map
-	var tokens atomic.Int32
 	mux.HandleFunc("POST /api/files/token", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token" {
 			http.Error(w, "no", http.StatusUnauthorized)
@@ -51,7 +55,8 @@ func fakeServer(t *testing.T, files map[string][2]string, downloads *atomic.Int3
 	mux.HandleFunc("/api/files/attachments/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/files/attachments/"), "/")
 		f, ok := files[parts[0]]
-		_, valid := issued.Load(r.URL.Query().Get("token"))
+		// Single use, so a run must request a token per download.
+		_, valid := issued.LoadAndDelete(r.URL.Query().Get("token"))
 		if !ok || !valid {
 			http.NotFound(w, r)
 			return
@@ -162,8 +167,8 @@ func TestLoginAndUnauthorized(t *testing.T) {
 }
 
 func TestFileTokenPerDownload(t *testing.T) {
-	var downloads atomic.Int32
-	server := fakeServer(t, map[string][2]string{"a": {"x.step", "s"}, "b": {"y.wrl", "w"}}, &downloads)
+	var downloads, tokens atomic.Int32
+	server := fakeServerCounting(t, map[string][2]string{"a": {"x.step", "s"}, "b": {"y.wrl", "w"}}, &downloads, &tokens)
 	client := &Client{URL: server.URL, Token: "token"}
 	ctx := context.Background()
 
@@ -193,9 +198,45 @@ func TestFileTokenPerDownload(t *testing.T) {
 			t.Errorf("download without file token: %d", response.StatusCode)
 		}
 	}
+	tokens.Store(0)
 	result, err := client.Sync(ctx, t.TempDir())
-	if err != nil || result.Downloaded != 2 || downloads.Load() != 2 {
-		t.Fatalf("sync: %+v, %v, %d downloads", result, err, downloads.Load())
+	if err != nil || result.Downloaded != 2 || downloads.Load() != 2 || tokens.Load() != 2 {
+		t.Fatalf("sync: %+v, %v, %d downloads, %d file tokens", result, err, downloads.Load(), tokens.Load())
+	}
+}
+
+// A failed download must not print the file token: a connection error (*url.Error)
+// carries the request URL.
+func TestDownloadErrorHidesFileToken(t *testing.T) {
+	const secret = "secret-file-token"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/collections/attachments/records", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"totalPages":1,"items":[{"id":"a","file":"x.step","contentHash":%q}]}`, hashOf("s"))
+	})
+	mux.HandleFunc("POST /api/files/token", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"token":%q}`, secret)
+	})
+	mux.HandleFunc("/api/files/attachments/", func(w http.ResponseWriter, r *http.Request) {
+		connection, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		connection.Close() // drop the connection without an answer
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	result, err := (&Client{URL: server.URL, Token: "t"}).Sync(context.Background(), t.TempDir())
+	if err != nil || len(result.Failed) != 1 {
+		t.Fatalf("%+v, %v", result, err)
+	}
+	message := result.Failed[0].Error()
+	if strings.Contains(message, secret) || strings.Contains(message, "token=") {
+		t.Errorf("error leaks the file token: %s", message)
+	}
+	if !strings.Contains(message, "/api/files/attachments/a/x.step") {
+		t.Errorf("error lost the download URL: %s", message)
 	}
 }
 
