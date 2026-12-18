@@ -17,6 +17,8 @@ import (
 	"kidra/internal/collab/generate"
 	"kidra/internal/collab/partfile"
 	"kidra/internal/collab/validate"
+	"kidra/internal/gitrepo"
+	"kidra/internal/kicad/libtable"
 	"kidra/internal/library/modelsource"
 )
 
@@ -109,6 +111,13 @@ func writeProject(t testing.TB, dir, projectJSON string, exports ...export.Expor
 	regenerate(t, dir)
 	writeFile(t, filepath.Join(kidra, "project.json"), projectJSON)
 	writeFile(t, filepath.Join(dir, "proj.kicad_pro"), "{}\n")
+	for kind, entry := range generate.LibraryEntries() {
+		table, _, err := libtable.Ensure(nil, kind, entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, kind.FileName()), string(table))
+	}
 	libIDs := []string{"Device:R"}
 	for _, name := range placed {
 		libIDs = append(libIDs, "kidra-prj:"+name)
@@ -222,3 +231,7 @@ func findingsText(report validate.Report) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+type gitrepoGit = gitrepo.Git
+
+func gitrepoLookup(t testing.TB) (*gitrepo.Git, error) { return gitrepo.LookupGit() }

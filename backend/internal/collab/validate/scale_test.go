@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ func TestScale1000Parts(t *testing.T) {
 	if err != nil {
 		return
 	}
+	writeFile(t, filepath.Join(dir, ".gitignore"), ".kidra/files/local/\n")
 	git(t, dir, "init", "-q")
 	git(t, dir, "add", "-A")
 	start = time.Now()

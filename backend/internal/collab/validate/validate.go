@@ -113,7 +113,7 @@ const (
 // error there, validate stops), then 3 size, 4 part files, 5 shared files,
 // 6 duplicates, 7 output and 8 schematics.
 func Run(root fs.FS, opt Options) Report {
-	r := &run{root: root, opt: opt, folders: map[string]*partState{}, entries: map[string]entry{}}
+	r := &run{root: root, opt: opt, folders: map[string]*partState{}, entries: map[string]entry{}, collided: map[string]bool{}}
 	r.check()
 	if r.findings == nil {
 		r.findings = []Finding{}
@@ -130,7 +130,8 @@ type run struct {
 
 	entries   map[string]entry // every path under .kidra (file system and git modes)
 	folders   map[string]*partState
-	order     []string // part folder names, sorted
+	collided  map[string]bool // part folders with a symbol name collision, kept out of generate
+	order     []string        // part folder names, sorted
 	limit     int64
 	allowed   []string
 	pointers  map[string]lfsPointer // shared files that are Git LFS pointers
@@ -201,6 +202,7 @@ func (r *run) check() {
 	r.endStep()
 	r.checkParts()
 	r.endStep()
+	r.checkLocal()
 	r.checkShared()
 	r.endStep()
 	r.checkDuplicates()
@@ -208,6 +210,7 @@ func (r *run) check() {
 	r.schematic = r.loadSchematics()
 	r.checkOutput()
 	r.endStep()
+	r.checkTables()
 	r.checkSchematics()
 	r.endStep()
 }

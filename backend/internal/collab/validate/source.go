@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"kidra/internal/gitrepo"
@@ -41,6 +40,16 @@ type Source struct {
 	Unmerged []string
 	// Staged is true for the git index (Staged), false for the working tree.
 	Staged bool
+
+	closer io.Closer
+}
+
+// Close releases the source (WorkTree holds the project folder open).
+func (s Source) Close() error {
+	if s.closer == nil {
+		return nil
+	}
+	return s.closer.Close()
 }
 
 // Options returns validate options for the source; set the other fields on the result.
@@ -102,15 +111,20 @@ func modesOf(entries []indexEntry) (Modes, []string) {
 }
 
 // WorkTree returns the working tree of the project at dir (the folder holding .kidra) as
-// a source: the files from the file system, the modes from git ls-files -s. Untracked
-// files have no mode.
+// a source: the files from the file system through os.Root, which refuses every path and
+// symlink leading out of dir, and the modes from git ls-files -s. Untracked files have
+// no mode. Close the source when done.
 func WorkTree(ctx context.Context, g *gitrepo.Git, dir string) (Source, error) {
 	entries, err := listIndex(ctx, g, dir)
 	if err != nil {
 		return Source{}, err
 	}
 	modes, unmerged := modesOf(entries)
-	return Source{FS: os.DirFS(dir), Modes: modes, Unmerged: unmerged}, nil
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Source{}, err
+	}
+	return Source{FS: root.FS(), Modes: modes, Unmerged: unmerged, closer: root}, nil
 }
 
 // Staged returns the git index below dir (the folder holding .kidra) as a source, for
@@ -160,11 +174,24 @@ func Staged(ctx context.Context, g *gitrepo.Git, dir string) (Source, error) {
 	return Source{FS: index, Modes: modes, Unmerged: unmerged, Staged: true}, nil
 }
 
-// prefetched reports the paths Staged reads at once: everything validate reads.
+// prefetched reports the paths Staged reads at once and keeps: the files validate parses
+// (part.json, symbol and footprint, project.json, the generated output, schematics and
+// library tables). Everything else, shared files above all, is streamed from git when
+// opened and never kept.
 func prefetched(name string) bool {
 	base := path.Base(name)
-	return strings.HasPrefix(name, ".kidra/") || strings.HasSuffix(base, ".kicad_sch") ||
-		strings.HasSuffix(base, ".kicad_pro") || base == "sym-lib-table" || base == "fp-lib-table"
+	if rest, ok := strings.CutPrefix(name, ".kidra/"); ok {
+		parts := strings.Split(rest, "/")
+		switch {
+		case rest == "project.json", parts[0] == "kicad":
+			return true
+		case len(parts) == 3 && parts[0] == "parts":
+			return base == "part.json" || base == "symbol.kicad_sym" || base == "footprint.kicad_mod"
+		}
+		return false
+	}
+	return strings.HasSuffix(base, ".kicad_sch") || strings.HasSuffix(base, ".kicad_pro") ||
+		base == "sym-lib-table" || base == "fp-lib-table"
 }
 
 type object struct {
@@ -226,7 +253,6 @@ type indexFS struct {
 	dir string
 	ctx context.Context
 
-	mu    sync.Mutex
 	files map[string]*indexFile
 	dirs  map[string][]string // folder → names of its entries
 }
@@ -323,11 +349,16 @@ func (x *indexFS) ReadFile(name string) ([]byte, error) {
 	if info.IsDir() || !info.Mode().IsRegular() {
 		return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrInvalid}
 	}
-	data, err := x.content(x.files[name])
+	file, err := x.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, &fs.PathError{Op: "read", Path: name, Err: err}
 	}
-	return slices.Clone(data), nil
+	return data, nil
 }
 
 func (x *indexFS) Open(name string) (fs.File, error) {
@@ -345,27 +376,38 @@ func (x *indexFS) Open(name string) (fs.File, error) {
 	if !info.Mode().IsRegular() {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
-	data, err := x.content(x.files[name])
-	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+	file := x.files[name]
+	if file.loaded {
+		return &indexOpenFile{info: info, Reader: bytes.NewReader(file.data)}, nil
 	}
-	return &indexOpenFile{info: info, Reader: bytes.NewReader(data)}, nil
+	return x.stream(info, file), nil
 }
 
-// content returns a blob, reading it with git cat-file when it wasn't prefetched.
+// stream returns a file whose content git cat-file blob writes as it is read; closing
+// the file ends git.
+func (x *indexFS) stream(info fs.FileInfo, file *indexFile) fs.File {
+	reader, writer := io.Pipe()
+	go func() {
+		_, err := x.git.Exec(x.ctx, gitrepo.Cmd{Dir: x.dir, Args: []string{"cat-file", "blob", file.oid}, Stdout: writer})
+		writer.CloseWithError(err)
+	}()
+	return &streamFile{info: info, PipeReader: reader}
+}
+
+// content returns a blob for ReadLink: prefetched, or read with git cat-file.
 func (x *indexFS) content(file *indexFile) ([]byte, error) {
-	x.mu.Lock()
-	defer x.mu.Unlock()
 	if file.loaded {
 		return file.data, nil
 	}
-	data, err := x.git.Exec(x.ctx, gitrepo.Cmd{Dir: x.dir, Args: []string{"cat-file", "blob", file.oid}})
-	if err != nil {
-		return nil, err
-	}
-	file.data, file.loaded = data, true
-	return data, nil
+	return x.git.Exec(x.ctx, gitrepo.Cmd{Dir: x.dir, Args: []string{"cat-file", "blob", file.oid}})
 }
+
+type streamFile struct {
+	info fs.FileInfo
+	*io.PipeReader
+}
+
+func (f *streamFile) Stat() (fs.FileInfo, error) { return f.info, nil }
 
 func fileMode(mode uint32) fs.FileMode {
 	switch mode {

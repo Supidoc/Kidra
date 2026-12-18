@@ -22,6 +22,7 @@ const (
 	CodeUnusedAlias         = "unused-alias"
 	CodeNoSchematic         = "no-schematic"
 	CodeSchematicUnreadable = "schematic-unreadable"
+	CodeSchematicNotRegular = "schematic-not-regular"
 	CodeUnknownProjectPart  = "unknown-project-part"
 	CodePartNotStaged       = "part-not-staged"
 	CodeOwnLibraryPart      = "own-library-part"
@@ -37,9 +38,14 @@ func (r *run) checkOutput() {
 		r.errorf(kidraDir, CodeReadError, "%v", err)
 		return
 	}
-	outputs, err := generate.Generate(kidraFS)
-	var failed *generate.PartsError
 	var keep []string
+	for folder := range r.collided {
+		if state := r.folders[folder]; state.decoded {
+			keep = append(keep, generate.PartPaths(state.part, true)...)
+		}
+	}
+	outputs, err := generate.Generate(withoutParts{kidraFS, r.collided})
+	var failed *generate.PartsError
 	switch {
 	case errors.As(err, &failed):
 		for _, part := range failed.Parts {
@@ -48,7 +54,7 @@ func (r *run) checkOutput() {
 				r.errorf(dir, CodeGenerate, "%v", part.Err)
 			}
 		}
-		keep = failed.Keep()
+		keep = append(keep, failed.Keep()...)
 	case err != nil:
 		r.errorf(partsDir, CodeGenerateFailed, "%v", err)
 		return
@@ -83,7 +89,7 @@ func (r *run) checkOutput() {
 		}
 	}
 
-	if r.schematic == nil {
+	if r.schematic == nil || !r.schematic.complete {
 		return
 	}
 	for _, folder := range r.order {
@@ -111,11 +117,14 @@ func (r *run) hasError(prefix string) bool {
 type schematics struct {
 	files []*schematic.File
 	used  map[string]bool // symbol names of kidra-prj placed in any sheet
+	// complete is false when a sheet couldn't be loaded: unused aliases aren't reported.
+	complete bool
 }
 
 // loadSchematics loads the sheet hierarchy of every .kicad_pro in the project root
-// (root sheet <name>.kicad_sch). Nil when there is none or one can't be loaded: the
-// checks that need the schematics are skipped then, with a warning.
+// (root sheet <name>.kicad_sch); nil when there is none. A sheet file that is a symlink
+// or not a regular file is an error and never read; one that can't be loaded otherwise
+// warns. Either way the sheets that loaded are still checked.
 func (r *run) loadSchematics() *schematics {
 	projects, err := fs.Glob(r.root, "*.kicad_pro")
 	if err != nil || len(projects) == 0 {
@@ -123,15 +132,22 @@ func (r *run) loadSchematics() *schematics {
 			"no KiCad project (.kicad_pro) next to .kidra; schematic checks skipped"})
 		return nil
 	}
-	s := &schematics{used: map[string]bool{}}
+	s := &schematics{used: map[string]bool{}, complete: true}
 	seen := map[string]bool{}
 	for _, project := range projects {
 		root := strings.TrimSuffix(project, ".kicad_pro") + ".kicad_sch"
-		h, err := schematic.LoadHierarchyFS(r.root, root)
-		if err != nil {
-			r.deferred = append(r.deferred, Finding{SeverityWarning, root, CodeSchematicUnreadable,
-				err.Error() + "; schematic checks skipped"})
-			return nil
+		h, problems := schematic.LoadHierarchyFS(r.root, root)
+		for _, problem := range problems {
+			s.complete = false
+			finding := Finding{SeverityWarning, problem.Path, CodeSchematicUnreadable, problem.Err.Error()}
+			if errors.Is(problem.Err, schematic.ErrSheetNotRegular) {
+				finding.Severity, finding.Code = SeverityError, CodeSchematicNotRegular
+			}
+			if problem.From != "" {
+				finding.Message += " (sheet in " + problem.From + ")"
+			}
+			finding.Message += "; this file's checks are skipped"
+			r.deferred = append(r.deferred, finding)
 		}
 		for _, file := range h.Files {
 			if !seen[file.Path] {
@@ -224,3 +240,21 @@ func symbolName(placed schematic.Placed) string {
 	}
 	return "symbol " + strings.Join(refs, ", ")
 }
+
+// withoutParts hides part folders from the generator: ReadDir of parts/ leaves them out.
+type withoutParts struct {
+	fs.FS
+	hidden map[string]bool
+}
+
+func (w withoutParts) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(w.FS, name)
+	if err != nil || name != generate.PartsDir || len(w.hidden) == 0 {
+		return entries, err
+	}
+	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return w.hidden[e.Name()] }), nil
+}
+
+func (w withoutParts) Stat(name string) (fs.FileInfo, error) { return fs.Stat(w.FS, name) }
+
+func (w withoutParts) ReadFile(name string) ([]byte, error) { return fs.ReadFile(w.FS, name) }

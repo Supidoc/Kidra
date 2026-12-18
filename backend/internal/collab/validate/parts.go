@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/bits"
 	"path"
 	"slices"
 	"strings"
@@ -89,7 +90,7 @@ func (r *run) checkSizes() {
 		switch {
 		case size > r.limit:
 			r.errorf(name, CodeSharedFileTooLarge, "%d bytes, more than the project's shared file limit of %d", size, r.limit)
-		case size*5 > r.limit*4:
+		case aboveFourFifths(size, r.limit):
 			r.warnf(name, CodeSharedFileNearLimit, "%d bytes, more than 80 %% of the project's shared file limit of %d", size, r.limit)
 		}
 	}
@@ -119,8 +120,7 @@ func (r *run) checkParts() {
 	for _, item := range entries {
 		dir := partsDir + "/" + item.Name()
 		if !item.IsDir() {
-			r.warnf(dir, CodeUnexpectedEntry, "not a part folder")
-			continue
+			continue // reported by checkUnexpected
 		}
 		state := &partState{}
 		r.folders[item.Name()] = state
@@ -129,6 +129,7 @@ func (r *run) checkParts() {
 		r.checkConflictMarkers(dir)
 	}
 	r.checkAliasCollisions()
+	r.checkUnexpected()
 }
 
 func (r *run) checkPart(dir string, state *partState) {
@@ -230,8 +231,10 @@ func conflictMarker(data []byte) (int, bool) {
 	return 0, false
 }
 
-// checkAliasCollisions is the part of check 2 that needs part.json: an alias's symbol
-// name equal (after case folding) to another part's symbol name or alias.
+// checkAliasCollisions is the part of check 2 that needs part.json: an alias whose
+// symbol name equals (after case folding) the part's own symbol name, another alias of
+// the part, or another part's symbol name or alias. Every part involved fails and is
+// left out of check 7's generate, so the other parts are still compared.
 func (r *run) checkAliasCollisions() {
 	fold := foldKey()
 	owner := map[string]string{}
@@ -243,15 +246,28 @@ func (r *run) checkAliasCollisions() {
 		if !state.decoded {
 			continue
 		}
+		at := partsDir + "/" + folder + "/" + partfile.FileName
+		own := fold(partfile.SymbolNameFor(folder))
+		mine := map[string]bool{}
 		for _, alias := range state.part.Aliases {
 			name := partfile.SymbolNameFor(alias)
 			key := fold(name)
-			if other, taken := owner[key]; taken && other != folder {
-				r.errorf(partsDir+"/"+folder+"/"+partfile.FileName, CodeSymbolNameCollision,
-					"alias %s has the symbol name %s, which part %s uses too", alias, name, other)
+			switch other, taken := owner[key]; {
+			case key == own:
+				r.errorf(at, CodeSymbolNameCollision, "alias %s has the part's own symbol name %s", alias, name)
+			case mine[key]:
+				r.errorf(at, CodeSymbolNameCollision, "two aliases have the symbol name %s", name)
+			case taken:
+				r.errorf(at, CodeSymbolNameCollision, "alias %s has the symbol name %s, which part %s uses too", alias, name, other)
+				r.errorf(partsDir+"/"+other+"/"+partfile.FileName, CodeSymbolNameCollision,
+					"part %s has an alias %s with this part's symbol name %s", folder, alias, name)
+				r.collided[other] = true
+			default:
+				owner[key] = folder
+				mine[key] = true
 				continue
 			}
-			owner[key] = folder
+			r.collided[folder] = true
 		}
 	}
 }
@@ -286,4 +302,14 @@ func (r *run) checkDuplicates() {
 				"%s", fmt.Sprintf("same manufacturer and MPN (%s %s) as part %s; merge the duplicates", k.Manufacturer, k.MPN, strings.Join(others, ", ")))
 		}
 	}
+}
+
+// aboveFourFifths reports size > 80 % of limit (5·size > 4·limit) without overflow.
+func aboveFourFifths(size, limit int64) bool {
+	if size < 0 || limit < 0 {
+		return size > limit
+	}
+	hiSize, loSize := bits.Mul64(uint64(size), 5)
+	hiLimit, loLimit := bits.Mul64(uint64(limit), 4)
+	return hiSize > hiLimit || (hiSize == hiLimit && loSize > loLimit)
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -74,6 +75,9 @@ func (r *run) checkPaths() {
 			r.errorf(name, CodeSymlink, "a symlink in git; Kidra files must be regular files")
 		case ModeRegular:
 		default:
+			if e.inFS && !e.mode.IsDir() && !e.mode.IsRegular() && e.mode&fs.ModeSymlink == 0 {
+				continue // found in the file system already
+			}
 			r.errorf(name, CodeNotRegular, "git mode %o is not a regular file", mode)
 		}
 	}
@@ -146,6 +150,9 @@ func (r *run) checkName(name string) bool {
 
 // windowsNameProblem returns why Windows refuses a file name, or "".
 func windowsNameProblem(name string) string {
+	if !utf8.ValidString(name) {
+		return "it isn't valid UTF-8"
+	}
 	if i := strings.IndexAny(name, `<>:"/\|?*`); i >= 0 {
 		return "it holds " + string(name[i])
 	}

@@ -50,24 +50,47 @@ func (r *run) readPointer(name string, size int64) (lfsPointer, bool) {
 	return parsePointer(data)
 }
 
-// parsePointer parses a Git LFS pointer file (version, oid sha256, size).
+// parsePointer parses a Git LFS pointer file in its canonical form only: the version
+// line, optional ext-N-name lines in sorted order, the oid and the size, each ending in a
+// newline and nothing else. The parsed pointer is written again and must give the same
+// bytes, so no other content can pass as a pointer.
 func parsePointer(data []byte) (lfsPointer, bool) {
-	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	text := string(data)
+	if !strings.HasSuffix(text, "\n") {
+		return lfsPointer{}, false
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	if len(lines) < 3 || lines[0] != lfsVersion {
 		return lfsPointer{}, false
 	}
-	pointer := lfsPointer{size: -1}
-	for _, line := range lines[1:] {
-		if match := lfsOID.FindStringSubmatch(line); match != nil {
-			pointer.oid = match[1]
-		} else if rest, ok := strings.CutPrefix(line, "size "); ok {
-			if size, err := strconv.ParseInt(rest, 10, 64); err == nil && size >= 0 {
-				pointer.size = size
-			}
+	extensions := lines[1 : len(lines)-2]
+	for i, line := range extensions {
+		if !lfsExtension.MatchString(line) || (i > 0 && line <= extensions[i-1]) {
+			return lfsPointer{}, false
 		}
 	}
-	return pointer, pointer.oid != "" && pointer.size >= 0
+	match := lfsOID.FindStringSubmatch(lines[len(lines)-2])
+	sizeText, ok := strings.CutPrefix(lines[len(lines)-1], "size ")
+	if match == nil || !ok {
+		return lfsPointer{}, false
+	}
+	size, err := strconv.ParseInt(sizeText, 10, 64)
+	if err != nil || size < 0 {
+		return lfsPointer{}, false
+	}
+	pointer := lfsPointer{oid: match[1], size: size}
+	canonical := lfsVersion + "\n"
+	for _, line := range extensions {
+		canonical += line + "\n"
+	}
+	canonical += "oid sha256:" + pointer.oid + "\nsize " + strconv.FormatInt(size, 10) + "\n"
+	if canonical != text {
+		return lfsPointer{}, false
+	}
+	return pointer, true
 }
+
+var lfsExtension = regexp.MustCompile(`^ext-[0-9]-[a-z0-9]+ sha256:[0-9a-f]{64}$`)
 
 var sharedName = regexp.MustCompile(`^([0-9a-f]{64})\.([a-z0-9]+)$`)
 
