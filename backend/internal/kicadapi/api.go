@@ -159,6 +159,11 @@ func Register(app core.App) {
 			return e.JSON(http.StatusOK, partDto)
 		})
 
+		// The datasheet links of the part fields (see datasheetURL).
+		se.Router.GET("/kicad-api/v1/datasheets/{id}/{filename}", func(e *core.RequestEvent) error {
+			return serveDatasheet(e)
+		})
+
 		return se.Next()
 	})
 }
@@ -194,7 +199,7 @@ func PartRecordToDto(partRecord *core.Record, app core.App, baseURL string) (Par
 		footprint = libraryQualifiedName(footprintRecord)
 	}
 	if datasheetRecord := partRecord.ExpandedOne("datasheet"); datasheetRecord != nil {
-		datasheet = attachmentURL(baseURL, datasheetRecord)
+		datasheet = datasheetURL(baseURL, datasheetRecord)
 	}
 
 	input := parts.FieldInputFromRecord(partRecord, app, footprint, datasheet)
@@ -242,16 +247,51 @@ func firstHeaderValue(value string) string {
 	return strings.ToLower(strings.TrimSpace(first))
 }
 
-// attachmentURL returns the PocketBase file URL of an attachment record, or its
-// `url` field when it has no file.
-func attachmentURL(baseURL string, record *core.Record) string {
+// datasheetURL returns the link KiCad gets for a part's datasheet attachment: the Kidra
+// datasheet route for a stored file, else the attachment's `url` field.
+//
+// Attachment files are protected (they need a PocketBase file token), but KiCad opens the
+// Datasheet field in the system browser without any login. The datasheet route serves
+// only files that are a part's primary datasheet, i.e. what this API already hands out,
+// never other attachments such as private 3D models.
+func datasheetURL(baseURL string, record *core.Record) string {
 	if fileName := record.GetString("file"); fileName != "" {
-		return recordFileURL(baseURL, record.BaseFilesPath(), fileName)
+		return strings.TrimRight(baseURL, "/") + "/kicad-api/v1/datasheets/" +
+			url.PathEscape(record.Id) + "/" + url.PathEscape(fileName)
 	}
 	return record.GetString("url")
 }
 
-// recordFileURL builds <baseURL>/api/files/<collectionId>/<recordId>/<file>.
-func recordFileURL(baseURL string, baseFilesPath string, fileName string) string {
-	return strings.TrimRight(baseURL, "/") + "/api/files/" + baseFilesPath + "/" + url.PathEscape(fileName)
+// serveDatasheet serves GET /kicad-api/v1/datasheets/{id}/{filename}: the stored file of
+// attachment {id} when it is of kind datasheet, its file is {filename} and at least one
+// part has it as its primary datasheet. Anything else is a 404.
+func serveDatasheet(e *core.RequestEvent) error {
+	notFound := e.NotFoundError("Datasheet not found.", nil)
+	record, err := e.App.FindRecordById("attachments", e.Request.PathValue("id"))
+	if err != nil {
+		return notFound
+	}
+	fileName := record.GetString("file")
+	if fileName == "" || fileName != e.Request.PathValue("filename") || record.GetString("kind") != "datasheet" {
+		return notFound
+	}
+	var count int
+	err = e.App.DB().Select("count(*)").From("parts").
+		Where(dbx.HashExp{"datasheet": record.Id}).Row(&count)
+	if err != nil || count == 0 {
+		return notFound
+	}
+	filesystem, err := e.App.NewFilesystem()
+	if err != nil {
+		return e.InternalServerError("", err)
+	}
+	defer filesystem.Close()
+	e.Response.Header().Set("Cache-Control", "private, no-cache")
+	if err := filesystem.Serve(e.Response, e.Request, record.BaseFilesPath()+"/"+fileName, fileName); err != nil {
+		if e.Written() {
+			return nil
+		}
+		return notFound
+	}
+	return nil
 }

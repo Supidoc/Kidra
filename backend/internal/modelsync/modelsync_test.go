@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -20,9 +21,22 @@ func hashOf(content string) string {
 }
 
 // fakeServer serves the records API and file downloads for the given id -> (file name, content).
+// Like PocketBase with a protected file field, a download needs ?token= with a file token
+// from POST /api/files/token (which needs the auth token); the auth header alone is refused.
 func fakeServer(t *testing.T, files map[string][2]string, downloads *atomic.Int32) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
+	var issued sync.Map
+	var tokens atomic.Int32
+	mux.HandleFunc("POST /api/files/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "token" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		token := fmt.Sprintf("file-token-%d", tokens.Add(1))
+		issued.Store(token, true)
+		fmt.Fprintf(w, `{"token":%q}`, token)
+	})
 	mux.HandleFunc("/api/collections/attachments/records", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token" {
 			http.Error(w, "no", http.StatusUnauthorized)
@@ -37,7 +51,8 @@ func fakeServer(t *testing.T, files map[string][2]string, downloads *atomic.Int3
 	mux.HandleFunc("/api/files/attachments/", func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/files/attachments/"), "/")
 		f, ok := files[parts[0]]
-		if !ok || r.Header.Get("Authorization") != "token" {
+		_, valid := issued.Load(r.URL.Query().Get("token"))
+		if !ok || !valid {
 			http.NotFound(w, r)
 			return
 		}
@@ -113,6 +128,9 @@ func TestSyncRejectsHashMismatch(t *testing.T) {
 	mux.HandleFunc("/api/collections/attachments/records", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"totalPages":1,"items":[{"id":"a","file":"x.step","contentHash":%q}]}`, hashOf("expected"))
 	})
+	mux.HandleFunc("POST /api/files/token", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"token":"ft"}`)
+	})
 	mux.HandleFunc("/api/files/attachments/", func(w http.ResponseWriter, r *http.Request) {
 		downloads.Add(1)
 		fmt.Fprint(w, "tampered")
@@ -140,5 +158,50 @@ func TestLoginAndUnauthorized(t *testing.T) {
 	client := &Client{URL: server.URL, Token: "expired", Email: "a@b.c", Password: "pw"}
 	if result, err := client.Sync(context.Background(), dir); err != nil || result.Downloaded != 1 {
 		t.Errorf("re-login: %+v, %v", result, err)
+	}
+}
+
+func TestFileTokenPerDownload(t *testing.T) {
+	var downloads atomic.Int32
+	server := fakeServer(t, map[string][2]string{"a": {"x.step", "s"}, "b": {"y.wrl", "w"}}, &downloads)
+	client := &Client{URL: server.URL, Token: "token"}
+	ctx := context.Background()
+
+	token, err := client.FileToken(ctx)
+	if err != nil || !strings.HasPrefix(token, "file-token-") {
+		t.Fatalf("file token: %q, %v", token, err)
+	}
+	if _, err := (&Client{URL: server.URL, Token: "bad"}).FileToken(ctx); err != ErrUnauthorized {
+		t.Errorf("file token with a bad auth token: %v", err)
+	}
+
+	// The download URL from List has no token; only the request carries one.
+	models, err := client.List(ctx)
+	if err != nil || len(models) != 2 {
+		t.Fatalf("list: %+v, %v", models, err)
+	}
+	for _, model := range models {
+		if strings.Contains(model.DownloadURL, "token=") {
+			t.Errorf("download URL carries a token: %s", model.DownloadURL)
+		}
+		response, err := http.Get(model.DownloadURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusNotFound {
+			t.Errorf("download without file token: %d", response.StatusCode)
+		}
+	}
+	result, err := client.Sync(ctx, t.TempDir())
+	if err != nil || result.Downloaded != 2 || downloads.Load() != 2 {
+		t.Fatalf("sync: %+v, %v, %d downloads", result, err, downloads.Load())
+	}
+}
+
+func TestWithToken(t *testing.T) {
+	got, err := withToken("https://kidra.example/api/files/attachments/a/x%20y.step", "a.b+c")
+	if err != nil || got != "https://kidra.example/api/files/attachments/a/x%20y.step?token=a.b%2Bc" {
+		t.Errorf("withToken = %q, %v", got, err)
 	}
 }

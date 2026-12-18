@@ -7,6 +7,11 @@ export type PreviewSource = {
 	/** URL of the content (http(s), object URL or same-origin path). */
 	src: string;
 	/**
+	 * `src` is a protected PocketBase file (an attachment's stored file): it is loaded with a
+	 * file token requested when shown or downloaded, never with the bare URL.
+	 */
+	protectedFile?: boolean;
+	/**
 	 * File name including its extension. The 3D viewer picks its importer by the extension,
 	 * and the download link of `none` uses it as the file name.
 	 */
