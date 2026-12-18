@@ -23,6 +23,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/hook"
 
+	"kidra/internal/collab/pullctx"
 	"kidra/internal/parts"
 )
 
@@ -48,17 +49,17 @@ func (e *LockedError) Error() string {
 	return fmt.Sprintf("part locked: pull pending in %s", e.Project)
 }
 
-type actionKey struct{}
-
 // WithAction marks ctx as a save made by the action with the given id (importpart
-// after the merge of a pull). Pass it to SaveWithContext.
+// after the merge of a pull). Pass it to SaveWithContext. It uses package pullctx's key,
+// which importpart sets, so both mark the same save.
 func WithAction(ctx context.Context, action string) context.Context {
-	return context.WithValue(ctx, actionKey{}, action)
+	return pullctx.WithPendingAction(ctx, action)
 }
 
-// ActionOf returns the action id WithAction stored in ctx, "" when none.
+// ActionOf returns the action id WithAction (or pullctx.WithPendingAction) stored in
+// ctx, "" when none.
 func ActionOf(ctx context.Context) string {
-	s, _ := ctx.Value(actionKey{}).(string)
+	s, _ := pullctx.PendingAction(ctx)
 	return s
 }
 
